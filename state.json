@@ -1,5 +1,5 @@
 {
-  "schema_version": 6,
+  "schema_version": 7,
   "last_signal_candle_by_symbol": {
     "PF_RUNEUSD": 1794035700000,
     "PF_FARTCOINUSD": 1794091500000,
@@ -396,5 +396,10 @@
     "PF_OURAXUSD": 1794210300000,
     "PF_SAMSUNGUSD": 1794212100000,
     "PF_XAGUSD": 1794212100000
+  },
+  "scanner7": {
+    "last_btc_signal_candle": null,
+    "active_cycle": null,
+    "last_reported_alt_candles": {}
   }
 }
