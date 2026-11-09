@@ -1,5 +1,5 @@
 {
-  "schema_version": 7,
+  "schema_version": 71,
   "last_signal_candle_by_symbol": {
     "PF_RUNEUSD": 1794035700000,
     "PF_FARTCOINUSD": 1794091500000,
@@ -401,5 +401,19 @@
     "last_btc_signal_candle": null,
     "active_cycle": null,
     "last_reported_alt_candles": {}
+  },
+  "scanner7_rebuilt_sqzmom_fvg_v1": {
+    "last_reported_candles": {
+      "PF_CHILLGUYUSD": 1794256200000,
+      "PF_CRCLXUSD": 1794256200000,
+      "PF_FLOKIUSD": 1794256200000,
+      "PF_INTCUSD": 1794256200000,
+      "PF_QTUMUSD": 1794256200000,
+      "PF_SAGAUSD": 1794256200000,
+      "PF_SEIUSD": 1794256200000,
+      "PF_SNXUSD": 1794256200000,
+      "PF_YFIUSD": 1794256200000
+    },
+    "last_btc_report_candle": 1794256200000
   }
 }
