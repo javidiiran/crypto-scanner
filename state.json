@@ -1,5 +1,5 @@
 {
-  "schema_version": 73,
+  "schema_version": 1,
   "last_signal_candle_by_symbol": {
     "PF_RUNEUSD": 1794035700000,
     "PF_FARTCOINUSD": 1794091500000,
@@ -1011,5 +1011,219 @@
         "candle_time": 1794308400000
       }
     ]
+  },
+  "scanner8_luxalgo_smc_btc_ob_v1": {
+    "cooldown_until_ms": 1794318327000,
+    "last_reported_signatures": {
+      "BUY": "f31d034fe031460c00cc545c0f2f8bbca146e09d671ee05f9dd47b9d800e6acb"
+    },
+    "active_order_blocks": {
+      "BUY": [
+        {
+          "high": 74195.0,
+          "low": 73961.0,
+          "time": 1794220200000,
+          "direction": "BUY",
+          "family": "INTERNAL",
+          "created_at": 1794226500000
+        }
+      ],
+      "SELL": [
+        {
+          "high": 74907.0,
+          "low": 74747.0,
+          "time": 1794296700000,
+          "direction": "SELL",
+          "family": "INTERNAL",
+          "created_at": 1794299400000
+        },
+        {
+          "high": 75344.0,
+          "low": 75200.0,
+          "time": 1794268800000,
+          "direction": "SELL",
+          "family": "INTERNAL",
+          "created_at": 1794280500000
+        },
+        {
+          "high": 75507.0,
+          "low": 75301.0,
+          "time": 1794191400000,
+          "direction": "SELL",
+          "family": "INTERNAL",
+          "created_at": 1794202200000
+        },
+        {
+          "high": 75866.0,
+          "low": 75776.0,
+          "time": 1794168000000,
+          "direction": "SELL",
+          "family": "INTERNAL",
+          "created_at": 1794170700000
+        },
+        {
+          "high": 76006.0,
+          "low": 75933.0,
+          "time": 1794153600000,
+          "direction": "SELL",
+          "family": "INTERNAL",
+          "created_at": 1794156300000
+        },
+        {
+          "high": 76160.0,
+          "low": 76056.0,
+          "time": 1794042000000,
+          "direction": "SELL",
+          "family": "INTERNAL",
+          "created_at": 1794046500000
+        },
+        {
+          "high": 76281.0,
+          "low": 76021.0,
+          "time": 1793967300000,
+          "direction": "SELL",
+          "family": "INTERNAL",
+          "created_at": 1793970000000
+        },
+        {
+          "high": 80584.0,
+          "low": 80462.0,
+          "time": 1793867400000,
+          "direction": "SELL",
+          "family": "INTERNAL",
+          "created_at": 1793875500000
+        },
+        {
+          "high": 81956.0,
+          "low": 81739.0,
+          "time": 1792763100000,
+          "direction": "SELL",
+          "family": "INTERNAL",
+          "created_at": 1792764900000
+        },
+        {
+          "high": 82099.0,
+          "low": 81956.0,
+          "time": 1792665000000,
+          "direction": "SELL",
+          "family": "INTERNAL",
+          "created_at": 1792674000000
+        },
+        {
+          "high": 82937.0,
+          "low": 82681.0,
+          "time": 1792646100000,
+          "direction": "SELL",
+          "family": "INTERNAL",
+          "created_at": 1792649700000
+        },
+        {
+          "high": 84308.0,
+          "low": 84193.0,
+          "time": 1792631700000,
+          "direction": "SELL",
+          "family": "INTERNAL",
+          "created_at": 1792632600000
+        },
+        {
+          "high": 84781.0,
+          "low": 84608.0,
+          "time": 1792620000000,
+          "direction": "SELL",
+          "family": "INTERNAL",
+          "created_at": 1792626300000
+        },
+        {
+          "high": 84812.0,
+          "low": 84591.0,
+          "time": 1792606500000,
+          "direction": "SELL",
+          "family": "INTERNAL",
+          "created_at": 1792609200000
+        },
+        {
+          "high": 85623.0,
+          "low": 85552.0,
+          "time": 1791330300000,
+          "direction": "SELL",
+          "family": "INTERNAL",
+          "created_at": 1791335700000
+        },
+        {
+          "high": 85700.0,
+          "low": 85499.0,
+          "time": 1791315900000,
+          "direction": "SELL",
+          "family": "INTERNAL",
+          "created_at": 1791332100000
+        },
+        {
+          "high": 86711.0,
+          "low": 86527.0,
+          "time": 1791298800000,
+          "direction": "SELL",
+          "family": "INTERNAL",
+          "created_at": 1791301500000
+        },
+        {
+          "high": 86938.0,
+          "low": 86633.0,
+          "time": 1791163800000,
+          "direction": "SELL",
+          "family": "INTERNAL",
+          "created_at": 1791171900000
+        },
+        {
+          "high": 76100.0,
+          "low": 75961.0,
+          "time": 1794143700000,
+          "direction": "SELL",
+          "family": "SWING",
+          "created_at": 1794174300000
+        },
+        {
+          "high": 80899.0,
+          "low": 80639.0,
+          "time": 1793832300000,
+          "direction": "SELL",
+          "family": "SWING",
+          "created_at": 1793881800000
+        },
+        {
+          "high": 81900.0,
+          "low": 81557.0,
+          "time": 1793289600000,
+          "direction": "SELL",
+          "family": "SWING",
+          "created_at": 1793305800000
+        },
+        {
+          "high": 81956.0,
+          "low": 81739.0,
+          "time": 1792763100000,
+          "direction": "SELL",
+          "family": "SWING",
+          "created_at": 1792795500000
+        },
+        {
+          "high": 84846.0,
+          "low": 84529.0,
+          "time": 1792600200000,
+          "direction": "SELL",
+          "family": "SWING",
+          "created_at": 1792656900000
+        },
+        {
+          "high": 86711.0,
+          "low": 86527.0,
+          "time": 1791298800000,
+          "direction": "SELL",
+          "family": "SWING",
+          "created_at": 1791337500000
+        }
+      ]
+    },
+    "last_processed_candle_time": 1794310200000,
+    "last_reported_at_ms": 1794311127000
   }
 }
