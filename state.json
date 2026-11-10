@@ -1018,16 +1018,7 @@
       "BUY": "f31d034fe031460c00cc545c0f2f8bbca146e09d671ee05f9dd47b9d800e6acb"
     },
     "active_order_blocks": {
-      "BUY": [
-        {
-          "high": 74195.0,
-          "low": 73961.0,
-          "time": 1794220200000,
-          "direction": "BUY",
-          "family": "INTERNAL",
-          "created_at": 1794226500000
-        }
-      ],
+      "BUY": [],
       "SELL": [
         {
           "high": 74907.0,
@@ -1223,7 +1214,7 @@
         }
       ]
     },
-    "last_processed_candle_time": 1794316500000,
+    "last_processed_candle_time": 1794319200000,
     "last_reported_at_ms": 1794311127000
   }
 }
