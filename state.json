@@ -1,5 +1,5 @@
 {
-  "schema_version": 71,
+  "schema_version": 73,
   "last_signal_candle_by_symbol": {
     "PF_RUNEUSD": 1794035700000,
     "PF_FARTCOINUSD": 1794091500000,
@@ -537,5 +537,71 @@
       "PF_XPLUSD": 1794294900000
     },
     "last_btc_report_candle": 1794294900000
+  },
+  "scanner7_sqzmom_luxalgo_smc_btc_gate_v3": {
+    "last_btc_trigger_candle": null,
+    "pending_btc": null,
+    "active_btc_cycle": null,
+    "last_seen_alt_candles": {
+      "FF_SOLUSD_261127": 1794295800000,
+      "FF_XBTUSD_261225": 1794295800000,
+      "PF_CSPRUSD": 1794295800000,
+      "PF_MANAUSD": 1794295800000,
+      "PF_NIGHTUSD": 1794295800000,
+      "PF_PORTALUSD": 1794295800000,
+      "PF_XAGUSD": 1794295800000
+    },
+    "last_reported_alt_candles": {},
+    "buffered_alt_signals": [
+      {
+        "symbol": "FF_SOLUSD_261127",
+        "direction": "BUY",
+        "change24h": -0.25,
+        "change1h": 0.1275658123622847,
+        "candle_time": 1794295800000
+      },
+      {
+        "symbol": "FF_XBTUSD_261225",
+        "direction": "BUY",
+        "change24h": 1.19,
+        "change1h": 0.0,
+        "candle_time": 1794295800000
+      },
+      {
+        "symbol": "PF_CSPRUSD",
+        "direction": "SELL",
+        "change24h": -2.5,
+        "change1h": -0.5491762356465424,
+        "candle_time": 1794295800000
+      },
+      {
+        "symbol": "PF_MANAUSD",
+        "direction": "SELL",
+        "change24h": 2.73,
+        "change1h": 0.0,
+        "candle_time": 1794295800000
+      },
+      {
+        "symbol": "PF_NIGHTUSD",
+        "direction": "BUY",
+        "change24h": 15.18,
+        "change1h": 1.873265494912113,
+        "candle_time": 1794295800000
+      },
+      {
+        "symbol": "PF_PORTALUSD",
+        "direction": "SELL",
+        "change24h": 3.58,
+        "change1h": -0.983606557377048,
+        "candle_time": 1794295800000
+      },
+      {
+        "symbol": "PF_XAGUSD",
+        "direction": "SELL",
+        "change24h": 1.35,
+        "change1h": -0.7389306199078627,
+        "candle_time": 1794295800000
+      }
+    ]
   }
 }
