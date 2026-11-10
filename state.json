@@ -1232,7 +1232,7 @@
         }
       ]
     },
-    "last_processed_candle_time": 1794351600000,
+    "last_processed_candle_time": 1794353400000,
     "last_reported_at_ms": 1794352852000,
     "order_block_cooldowns_ms": {
       "8aa5007f1230": 1794360052000
