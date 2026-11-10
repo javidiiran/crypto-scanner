@@ -1013,12 +1013,22 @@
     ]
   },
   "scanner8_luxalgo_smc_btc_ob_v1": {
-    "cooldown_until_ms": 1794318327000,
+    "cooldown_until_ms": 1794331129000,
     "last_reported_signatures": {
-      "BUY": "f31d034fe031460c00cc545c0f2f8bbca146e09d671ee05f9dd47b9d800e6acb"
+      "BUY": "886db8acc0441467890323c7fa4f92710d79b7098a4e3c821472604bd69b9906",
+      "SELL": "399bf33e956322d1eb84d623dd4bf28621d7770f49005e6b697243c2ab790752"
     },
     "active_order_blocks": {
-      "BUY": [],
+      "BUY": [
+        {
+          "high": 73889.0,
+          "low": 73585.0,
+          "time": 1794320100000,
+          "direction": "BUY",
+          "family": "INTERNAL",
+          "created_at": 1794322800000
+        }
+      ],
       "SELL": [
         {
           "high": 74907.0,
@@ -1214,7 +1224,7 @@
         }
       ]
     },
-    "last_processed_candle_time": 1794319200000,
-    "last_reported_at_ms": 1794311127000
+    "last_processed_candle_time": 1794322800000,
+    "last_reported_at_ms": 1794323929000
   }
 }
