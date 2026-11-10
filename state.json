@@ -543,13 +543,29 @@
     "pending_btc": null,
     "active_btc_cycle": null,
     "last_seen_alt_candles": {
-      "FF_SOLUSD_261127": 1794295800000,
+      "FF_SOLUSD_261127": 1794298500000,
       "FF_XBTUSD_261225": 1794295800000,
       "PF_CSPRUSD": 1794295800000,
       "PF_MANAUSD": 1794295800000,
       "PF_NIGHTUSD": 1794295800000,
       "PF_PORTALUSD": 1794295800000,
-      "PF_XAGUSD": 1794295800000
+      "PF_XAGUSD": 1794295800000,
+      "PF_ALICEUSD": 1794298500000,
+      "PF_EGLDUSD": 1794298500000,
+      "PF_EWYUSD": 1794298500000,
+      "PF_FLOWUSD": 1794298500000,
+      "PF_GRTUSD": 1794298500000,
+      "PF_INJUSD": 1794298500000,
+      "PF_KAITOUSD": 1794298500000,
+      "PF_KASUSD": 1794298500000,
+      "PF_PLTRUSD": 1794298500000,
+      "PF_POLUSD": 1794298500000,
+      "PF_SOLUSD": 1794298500000,
+      "PF_SPCXXUSD": 1794298500000,
+      "PF_WLDUSD": 1794298500000,
+      "PF_WTIOILUSD": 1794298500000,
+      "PF_ZECUSD": 1794298500000,
+      "PF_ZENUSD": 1794298500000
     },
     "last_reported_alt_candles": {},
     "buffered_alt_signals": [
@@ -601,6 +617,125 @@
         "change24h": 1.35,
         "change1h": -0.7389306199078627,
         "candle_time": 1794295800000
+      },
+      {
+        "symbol": "FF_SOLUSD_261127",
+        "direction": "SELL",
+        "change24h": -0.75,
+        "change1h": -0.4980310400741317,
+        "candle_time": 1794298500000
+      },
+      {
+        "symbol": "PF_ALICEUSD",
+        "direction": "BUY",
+        "change24h": -0.03,
+        "change1h": 0.0,
+        "candle_time": 1794298500000
+      },
+      {
+        "symbol": "PF_EGLDUSD",
+        "direction": "SELL",
+        "change24h": 0.24,
+        "change1h": -0.29850746268658135,
+        "candle_time": 1794298500000
+      },
+      {
+        "symbol": "PF_EWYUSD",
+        "direction": "BUY",
+        "change24h": 5.97,
+        "change1h": 0.5939333946121783,
+        "candle_time": 1794298500000
+      },
+      {
+        "symbol": "PF_FLOWUSD",
+        "direction": "BUY",
+        "change24h": 2.98,
+        "change1h": 0.0,
+        "candle_time": 1794298500000
+      },
+      {
+        "symbol": "PF_GRTUSD",
+        "direction": "SELL",
+        "change24h": 0.39,
+        "change1h": -0.4383561643835576,
+        "candle_time": 1794298500000
+      },
+      {
+        "symbol": "PF_INJUSD",
+        "direction": "SELL",
+        "change24h": 0.29,
+        "change1h": -1.5220326500552384,
+        "candle_time": 1794298500000
+      },
+      {
+        "symbol": "PF_KAITOUSD",
+        "direction": "BUY",
+        "change24h": 0.69,
+        "change1h": 0.14713094654241754,
+        "candle_time": 1794298500000
+      },
+      {
+        "symbol": "PF_KASUSD",
+        "direction": "SELL",
+        "change24h": 4.88,
+        "change1h": -0.16589250165892633,
+        "candle_time": 1794298500000
+      },
+      {
+        "symbol": "PF_PLTRUSD",
+        "direction": "SELL",
+        "change24h": 5.08,
+        "change1h": -0.32377700594572456,
+        "candle_time": 1794298500000
+      },
+      {
+        "symbol": "PF_POLUSD",
+        "direction": "BUY",
+        "change24h": 0.63,
+        "change1h": -0.14739229024943734,
+        "candle_time": 1794298500000
+      },
+      {
+        "symbol": "PF_SOLUSD",
+        "direction": "SELL",
+        "change24h": -0.74,
+        "change1h": -0.7766315057378015,
+        "candle_time": 1794298500000
+      },
+      {
+        "symbol": "PF_SPCXXUSD",
+        "direction": "BUY",
+        "change24h": 4.67,
+        "change1h": 0.05644535384181637,
+        "candle_time": 1794298500000
+      },
+      {
+        "symbol": "PF_WLDUSD",
+        "direction": "SELL",
+        "change24h": 1.17,
+        "change1h": -0.5941213258286338,
+        "candle_time": 1794298500000
+      },
+      {
+        "symbol": "PF_WTIOILUSD",
+        "direction": "SELL",
+        "change24h": -5.69,
+        "change1h": -0.637241670676314,
+        "candle_time": 1794298500000
+      },
+      {
+        "symbol": "PF_ZECUSD",
+        "direction": "SELL",
+        "change24h": -5.4,
+        "change1h": -0.987519216238042,
+        "candle_time": 1794298500000
+      },
+      {
+        "symbol": "PF_ZENUSD",
+        "direction": "BUY",
+        "change24h": 2.06,
+        "change1h": -0.06004803843074891,
+        "candle_time": 1794298500000
       }
     ]
   }
