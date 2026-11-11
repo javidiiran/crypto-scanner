@@ -1,5 +1,5 @@
 {
-  "schema_version": 1,
+  "schema_version": 72,
   "last_signal_candle_by_symbol": {
     "PF_RUNEUSD": 1794035700000,
     "PF_FARTCOINUSD": 1794091500000,
@@ -1237,5 +1237,20 @@
     "order_block_cooldowns_ms": {
       "8aa5007f1230": 1794369438000
     }
+  },
+  "scanner7_sqzmom_pure_momentum_v2": {
+    "last_reported_candles": {
+      "PF_AGLDUSD": 1794386700000,
+      "PF_AMDUSD": 1794386700000,
+      "PF_BOMEUSD": 1794386700000,
+      "PF_ARCUSD": 1794386700000,
+      "PF_CRVUSD": 1794386700000,
+      "PF_EURUSD": 1794386700000,
+      "PF_INJUSD": 1794386700000,
+      "PF_SPYXUSD": 1794386700000,
+      "PF_TSLAXUSD": 1794386700000
+    },
+    "last_btc_report_candle": 1794386700000,
+    "last_stale_fingerprint": null
   }
 }
