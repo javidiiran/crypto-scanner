@@ -1300,7 +1300,9 @@
       "PF_XRPUSD": 1794403800000,
       "PF_XAUTUSD": 1794403800000
     },
-    "last_btc_report_candle": 1794403800000,
-    "last_stale_fingerprint": null
+    "last_btc_report_candle": 1794407400000,
+    "last_stale_fingerprint": null,
+    "last_btc_pmo_color": "RED",
+    "last_btc_pmo_candle": 1794407400000
   }
 }
