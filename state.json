@@ -1,5 +1,5 @@
 {
-  "schema_version": 72,
+  "schema_version": 73,
   "last_signal_candle_by_symbol": {
     "PF_RUNEUSD": 1794035700000,
     "PF_FARTCOINUSD": 1794091500000,
@@ -1304,5 +1304,13 @@
     "last_stale_fingerprint": null,
     "last_btc_pmo_color": "GREEN",
     "last_btc_pmo_candle": 1794417300000
+  },
+  "scanner7_sqzmom5m_pure_momentum15m_v3": {
+    "last_reported_candles": {},
+    "last_btc_report_candle": 1794420000000,
+    "last_stale_fingerprint": null,
+    "last_btc_pmo_color": "GREEN",
+    "last_btc_pmo_candle": 1794420000000,
+    "last_btc_sqz15_color": null
   }
 }
