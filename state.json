@@ -1307,10 +1307,10 @@
   },
   "scanner7_sqzmom5m_pure_momentum15m_v3": {
     "last_reported_candles": {},
-    "last_btc_report_candle": 1794568500000,
+    "last_btc_report_candle": 1794572100000,
     "last_stale_fingerprint": null,
     "last_btc_pmo_color": "GREEN",
-    "last_btc_pmo_candle": 1794568500000,
+    "last_btc_pmo_candle": 1794572100000,
     "last_btc_sqz15_color": null
   }
 }
