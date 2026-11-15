@@ -1312,5 +1312,14 @@
     "last_btc_pmo_color": "RED",
     "last_btc_pmo_candle": 1794768300000,
     "last_btc_sqz15_color": null
+  },
+  "scanner7_btc_gate_top30_sqzmom5m_pmo15m_v4": {
+    "last_reported_candles": {},
+    "last_btc_report_candle": null,
+    "last_stale_fingerprint": null,
+    "last_btc_pmo_color": null,
+    "last_btc_pmo_candle": null,
+    "last_btc_sqz15_color": null,
+    "last_btc_signal_key": "BUY:1794781800000:1794780900000"
   }
 }
