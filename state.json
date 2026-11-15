@@ -1309,8 +1309,8 @@
     "last_reported_candles": {},
     "last_btc_report_candle": 1794744000000,
     "last_stale_fingerprint": null,
-    "last_btc_pmo_color": "GREEN",
-    "last_btc_pmo_candle": 1794751200000,
+    "last_btc_pmo_color": "RED",
+    "last_btc_pmo_candle": 1794753000000,
     "last_btc_sqz15_color": null
   }
 }
