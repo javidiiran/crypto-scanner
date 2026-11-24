@@ -1307,16 +1307,25 @@
   },
   "scanner7_sqzmom5m_pure_momentum15m_v3": {
     "last_reported_candles": {
-      "FF_ETHUSD_270326": 1795536300000,
+      "FF_ETHUSD_270326": 1795542300000,
       "PF_ANTXUSD": 1795536300000,
       "PF_HYPEUSD": 1795536300000,
       "PF_TRUMPUSD": 1795536300000,
-      "PF_KASUSD": 1795539000000
+      "PF_KASUSD": 1795539000000,
+      "PF_AMDUSD": 1795542300000,
+      "PF_APEUSD": 1795542300000,
+      "PF_ENAUSD": 1795542300000,
+      "PF_LINKUSD": 1795542300000,
+      "PF_MUUSD": 1795542300000,
+      "PF_SAMSUNGUSD": 1795542300000,
+      "PF_SPCXXUSD": 1795542300000,
+      "PF_XAGUSD": 1795542300000,
+      "PF_ZKUSD": 1795542300000
     },
-    "last_btc_report_candle": 1795537800000,
+    "last_btc_report_candle": 1795541400000,
     "last_stale_fingerprint": null,
     "last_btc_pmo_color": "RED",
-    "last_btc_pmo_candle": 1795537800000,
+    "last_btc_pmo_candle": 1795541400000,
     "last_btc_sqz15_color": null
   },
   "scanner7_btc_gate_top30_sqzmom5m_pmo15m_v4": {
