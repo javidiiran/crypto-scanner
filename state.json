@@ -1309,7 +1309,7 @@
     "last_reported_candles": {
       "FF_ETHUSD_270326": 1795542300000,
       "PF_ANTXUSD": 1795536300000,
-      "PF_HYPEUSD": 1795536300000,
+      "PF_HYPEUSD": 1795559700000,
       "PF_TRUMPUSD": 1795536300000,
       "PF_KASUSD": 1795539000000,
       "PF_AMDUSD": 1795542300000,
@@ -1354,12 +1354,24 @@
       "PF_INJUSD": 1795556100000,
       "PF_PEPEUSD": 1795556100000,
       "PF_SEIUSD": 1795556100000,
-      "PF_VIRTUALUSD": 1795556100000
+      "PF_VIRTUALUSD": 1795556100000,
+      "PF_ASTERUSD": 1795559700000,
+      "PF_AVAXUSD": 1795559700000,
+      "PF_DEXEUSD": 1795559700000,
+      "PF_ETCUSD": 1795559700000,
+      "PF_ETHUSD": 1795559700000,
+      "PF_GOOGLXUSD": 1795559700000,
+      "PF_JUPUSD": 1795559700000,
+      "PF_QNTUSD": 1795559700000,
+      "PF_SHIBUSD": 1795559700000,
+      "PF_SPYXUSD": 1795559700000,
+      "PF_TSLAXUSD": 1795559700000,
+      "PF_XCUUSD": 1795559700000
     },
-    "last_btc_report_candle": 1795554900000,
+    "last_btc_report_candle": 1795558500000,
     "last_stale_fingerprint": null,
     "last_btc_pmo_color": "RED",
-    "last_btc_pmo_candle": 1795554900000,
+    "last_btc_pmo_candle": 1795558500000,
     "last_btc_sqz15_color": null
   },
   "scanner7_btc_gate_top30_sqzmom5m_pmo15m_v4": {
