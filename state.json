@@ -1310,12 +1310,13 @@
       "FF_ETHUSD_270326": 1795536300000,
       "PF_ANTXUSD": 1795536300000,
       "PF_HYPEUSD": 1795536300000,
-      "PF_TRUMPUSD": 1795536300000
+      "PF_TRUMPUSD": 1795536300000,
+      "PF_KASUSD": 1795539000000
     },
-    "last_btc_report_candle": 1795535100000,
+    "last_btc_report_candle": 1795537800000,
     "last_stale_fingerprint": null,
     "last_btc_pmo_color": "RED",
-    "last_btc_pmo_candle": 1795535100000,
+    "last_btc_pmo_candle": 1795537800000,
     "last_btc_sqz15_color": null
   },
   "scanner7_btc_gate_top30_sqzmom5m_pmo15m_v4": {
