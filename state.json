@@ -1340,7 +1340,7 @@
       "PF_ARCUSD": 1795552500000,
       "PF_DOTUSD": 1795552500000,
       "PF_MONUSD": 1795552500000,
-      "PF_NIGHTUSD": 1795552500000,
+      "PF_NIGHTUSD": 1795556100000,
       "PF_OPUSD": 1795552500000,
       "PF_PENGUUSD": 1795552500000,
       "PF_PONSUSD": 1795552500000,
@@ -1348,13 +1348,18 @@
       "PF_RENDERUSD": 1795552500000,
       "PF_STRKUSD": 1795552500000,
       "PF_TAOUSD": 1795552500000,
-      "PF_WUSD": 1795552500000,
-      "PF_ZENUSD": 1795552500000
+      "PF_WUSD": 1795556100000,
+      "PF_ZENUSD": 1795552500000,
+      "PF_GALAUSD": 1795556100000,
+      "PF_INJUSD": 1795556100000,
+      "PF_PEPEUSD": 1795556100000,
+      "PF_SEIUSD": 1795556100000,
+      "PF_VIRTUALUSD": 1795556100000
     },
-    "last_btc_report_candle": 1795551300000,
+    "last_btc_report_candle": 1795554900000,
     "last_stale_fingerprint": null,
     "last_btc_pmo_color": "RED",
-    "last_btc_pmo_candle": 1795551300000,
+    "last_btc_pmo_candle": 1795554900000,
     "last_btc_sqz15_color": null
   },
   "scanner7_btc_gate_top30_sqzmom5m_pmo15m_v4": {
