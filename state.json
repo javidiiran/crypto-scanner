@@ -1325,12 +1325,18 @@
       "PF_ATOMUSD": 1795545900000,
       "PF_SNDKUSD": 1795545900000,
       "PF_SYNUSD": 1795545900000,
-      "PF_WLDUSD": 1795545900000
+      "PF_WLDUSD": 1795545900000,
+      "PF_CFGUSD": 1795549500000,
+      "PF_GRASSUSD": 1795549500000,
+      "PF_KAITOUSD": 1795549500000,
+      "PF_PYTHUSD": 1795549500000,
+      "PF_SAGAUSD": 1795549500000,
+      "PF_SOONUSD": 1795549500000
     },
-    "last_btc_report_candle": 1795545000000,
+    "last_btc_report_candle": 1795548600000,
     "last_stale_fingerprint": null,
     "last_btc_pmo_color": "GREEN",
-    "last_btc_pmo_candle": 1795545000000,
+    "last_btc_pmo_candle": 1795548600000,
     "last_btc_sqz15_color": null
   },
   "scanner7_btc_gate_top30_sqzmom5m_pmo15m_v4": {
