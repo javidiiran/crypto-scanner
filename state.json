@@ -1326,7 +1326,7 @@
       "PF_SNDKUSD": 1795552500000,
       "PF_SYNUSD": 1795545900000,
       "PF_WLDUSD": 1795545900000,
-      "PF_CFGUSD": 1795549500000,
+      "PF_CFGUSD": 1795582200000,
       "PF_GRASSUSD": 1795571400000,
       "PF_KAITOUSD": 1795549500000,
       "PF_PYTHUSD": 1795549500000,
@@ -1397,12 +1397,15 @@
       "PF_EGLDUSD": 1795578300000,
       "PF_QTUMUSD": 1795578300000,
       "PF_SUIUSD": 1795578300000,
-      "PF_UNIUSD": 1795578300000
+      "PF_UNIUSD": 1795578300000,
+      "PF_BIOUSD": 1795582200000,
+      "PF_IMXUSD": 1795582200000,
+      "PF_WTIOILUSD": 1795582200000
     },
-    "last_btc_report_candle": 1795577400000,
+    "last_btc_report_candle": 1795581000000,
     "last_stale_fingerprint": null,
     "last_btc_pmo_color": "RED",
-    "last_btc_pmo_candle": 1795577400000,
+    "last_btc_pmo_candle": 1795581000000,
     "last_btc_sqz15_color": null
   },
   "scanner7_btc_gate_top30_sqzmom5m_pmo15m_v4": {
