@@ -1344,7 +1344,7 @@
       "PF_OPUSD": 1795552500000,
       "PF_PENGUUSD": 1795552500000,
       "PF_PONSUSD": 1795585800000,
-      "PF_RAYUSD": 1795552500000,
+      "PF_RAYUSD": 1795599900000,
       "PF_RENDERUSD": 1795552500000,
       "PF_STRKUSD": 1795595700000,
       "PF_TAOUSD": 1795552500000,
@@ -1390,7 +1390,7 @@
       "PF_LDOUSD": 1795574700000,
       "PF_MOODENGUSD": 1795574700000,
       "PF_MSTRXUSD": 1795578300000,
-      "PF_PORTALUSD": 1795574700000,
+      "PF_PORTALUSD": 1795599900000,
       "PF_PENDLEUSD": 1795574700000,
       "PF_AAVEUSD": 1795578300000,
       "PF_DOGEUSD": 1795578300000,
@@ -1411,12 +1411,16 @@
       "PF_DYDXUSD": 1795595700000,
       "PF_GLDXUSD": 1795595700000,
       "PF_MEWUSD": 1795595700000,
-      "PF_MOVRUSD": 1795595700000
+      "PF_MOVRUSD": 1795595700000,
+      "PF_AXSUSD": 1795599900000,
+      "PF_ETHFIUSD": 1795599900000,
+      "PF_STXUSD": 1795599900000,
+      "PF_TLMUSD": 1795599900000
     },
-    "last_btc_report_candle": 1795594500000,
+    "last_btc_report_candle": 1795599000000,
     "last_stale_fingerprint": null,
     "last_btc_pmo_color": "RED",
-    "last_btc_pmo_candle": 1795594500000,
+    "last_btc_pmo_candle": 1795599000000,
     "last_btc_sqz15_color": null
   },
   "scanner7_btc_gate_top30_sqzmom5m_pmo15m_v4": {
