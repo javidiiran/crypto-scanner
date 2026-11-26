@@ -1500,5 +1500,7 @@
     "last_btc_pmo_candle": null,
     "last_btc_sqz15_color": null,
     "last_btc_signal_key": "BUY:1794781800000:1794780900000"
-  }
+  },
+  "_daily_report_date": "2026-11-26",
+  "_daily_report_count": 1
 }
