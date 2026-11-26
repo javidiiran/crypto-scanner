@@ -1380,7 +1380,7 @@
       "PF_BNBUSD": 1795675200000,
       "PF_CHZUSD": 1795705200000,
       "PF_CRVUSD": 1795668300000,
-      "PF_IOTXUSD": 1795595700000,
+      "PF_IOTXUSD": 1795709100000,
       "PF_JASMYUSD": 1795571400000,
       "PF_RUNEUSD": 1795637700000,
       "PF_TRXUSD": 1795668300000,
@@ -1468,7 +1468,7 @@
       "PF_SKHYUSD": 1795705200000,
       "PF_US100USD": 1795660500000,
       "PF_XAUTUSD": 1795651800000,
-      "PF_XAUUSD": 1795651800000,
+      "PF_XAUUSD": 1795709100000,
       "PF_PUMPUSD": 1795685400000,
       "PF_TIAUSD": 1795675200000,
       "PF_QQQXUSD": 1795675200000,
@@ -1485,10 +1485,10 @@
       "PF_NOTUSD": 1795705200000,
       "PF_RIVERUSD": 1795705200000
     },
-    "last_btc_report_candle": 1795704300000,
+    "last_btc_report_candle": 1795707900000,
     "last_stale_fingerprint": null,
     "last_btc_pmo_color": "RED",
-    "last_btc_pmo_candle": 1795704300000,
+    "last_btc_pmo_candle": 1795707900000,
     "last_btc_sqz15_color": null
   },
   "scanner7_btc_gate_top30_sqzmom5m_pmo15m_v4": {
