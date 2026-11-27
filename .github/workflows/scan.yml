@@ -1,16 +1,16 @@
 
-name: Crypto Scanner
+name: Crypto Scanner 2
 
 on:
   schedule:
-    - cron: "2-59/5 * * * *"
+    - cron: "4-59/5 * * * *"
   workflow_dispatch:
 
 permissions:
   contents: write
 
 concurrency:
-  group: crypto-scanner
+  group: crypto-scanner-2
   cancel-in-progress: false
 
 jobs:
