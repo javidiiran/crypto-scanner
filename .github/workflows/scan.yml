@@ -1,4 +1,4 @@
-name: Scanner 9
+name: Scanner 10.3
 
 on:
   schedule:
@@ -10,13 +10,13 @@ permissions:
   actions: write
 
 concurrency:
-  group: scanner9
+  group: scanner10-3
   cancel-in-progress: false
 
 jobs:
   scan:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 6
 
     steps:
       - name: Checkout repository
@@ -33,18 +33,19 @@ jobs:
         uses: actions/cache@v4
         with:
           path: state.json
-          key: scanner9-state-${{ github.ref_name }}-${{ github.run_id }}
+          key: scanner10-3-state-${{ github.ref_name }}-${{ github.run_id }}
           restore-keys: |
-            scanner9-state-${{ github.ref_name }}-
+            scanner10-3-state-${{ github.ref_name }}-
 
       - name: Install dependencies
         run: |
           python -m pip install --upgrade pip
           pip install -r requirements.txt
 
-      - name: Run Scanner 9
+      - name: Run Scanner 10.3
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
           PYTHONUNBUFFERED: "1"
+          SCAN_CYCLES_PER_RUN: "3"
         run: python -u scanner.py
