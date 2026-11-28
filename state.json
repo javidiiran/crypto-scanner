@@ -1502,5 +1502,39 @@
     "last_btc_signal_key": "BUY:1794781800000:1794780900000"
   },
   "_daily_report_date": "2026-11-27",
-  "_daily_report_count": 12
+  "_daily_report_count": 12,
+  "scanner71_sqzmom5m_pure_momentum15m_v1": {
+    "last_reported_candles": {},
+    "last_btc_report_candle": 1795887000000,
+    "last_stale_fingerprint": null,
+    "last_btc_pmo_color": "GREEN",
+    "last_btc_pmo_candle": 1795887900000,
+    "last_btc_sqz15_color": null,
+    "signal_cooldowns_until": {
+      "PF_CSPRUSD": 1795890058406,
+      "PF_MNTUSD": 1795891618444
+    },
+    "recent_report_signal_counts": [
+      {
+        "BUY": 0,
+        "SELL": 1
+      },
+      {
+        "BUY": 1,
+        "SELL": 0
+      },
+      {
+        "BUY": 2,
+        "SELL": 0
+      },
+      {
+        "BUY": 1,
+        "SELL": 0
+      },
+      {
+        "BUY": 1,
+        "SELL": 0
+      }
+    ]
+  }
 }
