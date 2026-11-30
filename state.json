@@ -1505,23 +1505,20 @@
   "_daily_report_count": 12,
   "scanner71_sqzmom5m_pure_momentum15m_v1": {
     "last_reported_candles": {},
-    "last_btc_report_candle": 1795983300000,
+    "last_btc_report_candle": 1796013900000,
     "last_stale_fingerprint": null,
     "last_btc_pmo_color": "GREEN",
-    "last_btc_pmo_candle": 1795984200000,
+    "last_btc_pmo_candle": 1796015700000,
     "last_btc_sqz15_color": null,
     "signal_cooldowns_until": {
-      "PF_XBTUSD": 1795987866687,
-      "PF_PONSUSD": 1795988107300,
-      "PF_ZROUSD": 1795988107300
+      "PF_BICOUSD": 1796017228707,
+      "PF_XBTUSD": 1796017829782,
+      "PF_PEPEUSD": 1796017829782,
+      "PF_HYPEUSD": 1796018428657
     },
     "recent_report_signal_counts": [
       {
-        "BUY": 1,
-        "SELL": 0
-      },
-      {
-        "BUY": 1,
+        "BUY": 2,
         "SELL": 0
       },
       {
@@ -1534,6 +1531,10 @@
       },
       {
         "BUY": 2,
+        "SELL": 0
+      },
+      {
+        "BUY": 1,
         "SELL": 0
       }
     ]
