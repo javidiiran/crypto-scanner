@@ -1,12 +1,14 @@
-name: Scanner 7 Continuous Runner
+name: Scanner 7.8 Continuous Runner
 
 on:
+  # Recovery/fallback trigger. Normal continuation is queued by the run itself.
   schedule:
     - cron: "0 */6 * * *"
   workflow_dispatch:
 
 permissions:
   contents: write
+  actions: write
 
 concurrency:
   group: scanner7-continuous-runner
@@ -35,7 +37,10 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements.txt
 
-      - name: Run Scanner 7 Continuous Runner
+      - name: Test continuous runner
+        run: python -u continuous_runner.py --self-test
+
+      - name: Run Scanner 7.8 Continuous Runner
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
@@ -50,9 +55,28 @@ jobs:
             git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
             git add state.json
             if ! git diff --cached --quiet; then
-              git commit -m "Update Scanner 7 state [skip ci]"
+              git commit -m "Update Scanner 7.8 state [skip ci]"
               git push
             fi
           else
             echo "state.json was not created; nothing to persist."
           fi
+
+      # GITHUB_TOKEN is allowed to create workflow_dispatch runs. The new run
+      # queues behind this one because both use the same concurrency group.
+      - name: Queue the next continuous session
+        if: ${{ always() && !cancelled() }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TARGET_REF: ${{ github.ref_name }}
+        run: |
+          for attempt in 1 2 3; do
+            if gh workflow run scanner7-continuous.yml --ref "$TARGET_REF"; then
+              echo "Next Scanner 7.8 session queued."
+              exit 0
+            fi
+            echo "Dispatch attempt $attempt failed; retrying..."
+            sleep 10
+          done
+          echo "Could not queue the next session after 3 attempts." >&2
+          exit 1
