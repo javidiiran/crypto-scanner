@@ -1,0 +1,1166 @@
+#!/usr/bin/env python3
+"""Scanner 7.91 - SQZMOM 5m + ADX 5m + MACD 15m/1h confirmation.
+
+All calculations use CLOSED candles only. Each symbol's signal must agree
+with its own MACD on 15m and 1h. Reported signals must also agree with BTC
+MACD on 1h and BTC Technical Ratings on 5m/15m/1h/4h.
+The 5m MACD is diagnostic/display-only; the 1d Technical Rating is report-only.
+"""
+from __future__ import annotations
+
+import json
+import logging
+import math
+import os
+import sys
+import time
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+import requests
+
+# ---------------------------------------------------------------------------
+# Kraken Futures endpoints and scanner settings
+# ---------------------------------------------------------------------------
+BASE_URL = "https://futures.kraken.com"
+CHARTS_URL = f"{BASE_URL}/api/charts/v1"
+INSTRUMENTS_URL = f"{BASE_URL}/derivatives/api/v3/instruments"
+TICKERS_URL = f"{BASE_URL}/derivatives/api/v3/tickers"
+SQZ_TIMEFRAME = "5m"
+TF_15M = "15m"
+SQZ_INTERVAL_MS = 5 * 60 * 1000
+INTERVAL_15M_MS = 15 * 60 * 1000
+MACD_TIMEFRAME = "1h"
+MACD_INTERVAL_MS = 60 * 60 * 1000
+MACD_FAST = 12
+MACD_SLOW = 26
+MACD_SIGNAL = 9
+CANDLE_LIMIT = 500
+WORKERS = max(2, min(20, int(os.getenv("SCAN_WORKERS", "10"))))
+STATE_PATH = Path(os.getenv("STATE_PATH", "state.json"))
+# New key isolates this version from earlier FVG-based Scanner 7 state.
+STATE_KEY = "scanner791_sqzmom5m_adx5m_macd5m15m1h_btcgates_v1"
+TV_SCAN_URL = "https://scanner.tradingview.com/global/scan"
+TV_INTERVAL_COLUMNS = {"5m": "5", "15m": "15", "1h": "60", "4h": "240", "1d": ""}
+
+# LazyBear SQZMOM source inputs. Histogram val uses KC length 20; the other
+# inputs are retained here to document the exact source defaults.
+BB_LENGTH = 20
+BB_MULT = 2.0
+KC_LENGTH = 20
+KC_MULT = 1.5
+USE_TRUE_RANGE = True
+
+
+# ADX confirmation (standard Wilder DMI/ADX on the 5m SQZMOM candles).
+ADX_LENGTH = 14
+ADX_MINIMUM = 20.0  # Signals require ADX strictly greater than 20.
+SIGNAL_COOLDOWN_MS = 60 * 60 * 1000  # Per-symbol, shared BUY/SELL cooldown.
+
+logging.basicConfig(
+    level=os.getenv("LOG_LEVEL", "INFO"),
+    format="%(asctime)s %(levelname)s %(message)s",
+    datefmt="%Y-%m-%d %H:%M:%S UTC",
+)
+LOG = logging.getLogger("scanner7.91")
+
+SESSION = requests.Session()
+SESSION.headers.update({"User-Agent": "Scanner7.91-BTC-MACD-Gates/1.0", "Accept": "application/json"})
+
+
+@dataclass(frozen=True)
+class Candle:
+    time: int  # open timestamp in milliseconds
+    open: float
+    high: float
+    low: float
+    close: float
+    volume: float = 0.0
+
+
+def request_json(url: str, params: dict | None = None, attempts: int = 4) -> dict:
+    last_error: Exception | None = None
+    for attempt in range(attempts):
+        try:
+            response = SESSION.get(url, params=params, timeout=25)
+            if response.status_code in (429, 500, 502, 503, 504):
+                raise requests.HTTPError(f"HTTP {response.status_code}")
+            response.raise_for_status()
+            payload = response.json()
+            if not isinstance(payload, dict):
+                raise RuntimeError("Kraken returned a non-object JSON payload")
+            if payload.get("result") == "error":
+                raise RuntimeError(str(payload))
+            return payload
+        except Exception as exc:  # retry transient API/network failures
+            last_error = exc
+            if attempt + 1 < attempts:
+                time.sleep(1.0 + attempt * 1.5)
+    raise RuntimeError(f"Request failed: {url}: {last_error}")
+
+
+def get_instruments() -> list[dict]:
+    payload = request_json(INSTRUMENTS_URL)
+    instruments = payload.get("instruments", [])
+    accepted_types = {"futures_inverse", "futures_vanilla", "flexible_futures"}
+    result: list[dict] = []
+    for item in instruments:
+        symbol = str(item.get("symbol", "")).upper()
+        kind = str(item.get("type", "")).lower()
+        if not symbol or kind not in accepted_types:
+            continue
+        if item.get("tradeable") is False or item.get("suspended") is True:
+            continue
+        result.append(item)
+    if not result:
+        raise RuntimeError("Kraken returned no tradable Futures instruments")
+    return result
+
+
+def get_tickers() -> dict[str, dict]:
+    payload = request_json(TICKERS_URL)
+    return {
+        str(row.get("symbol", "")).upper(): row
+        for row in payload.get("tickers", [])
+        if row.get("symbol")
+    }
+
+
+def pick_btc_symbol(instruments: list[dict]) -> str:
+    symbols = {str(row.get("symbol", "")).upper() for row in instruments}
+    for candidate in ("PF_XBTUSD", "PI_XBTUSD", "FI_XBTUSD", "FF_XBTUSD", "PF_BTCUSD", "PI_BTCUSD"):
+        if candidate in symbols:
+            return candidate
+    candidates = sorted(s for s in symbols if "XBT" in s or "BTC" in s)
+    if not candidates:
+        raise RuntimeError("Could not identify a BTC futures contract on Kraken")
+    return candidates[0]
+
+
+def _timestamp_ms(value: Any) -> int:
+    stamp = int(float(value))
+    # Kraken chart timestamps are normally milliseconds; tolerate seconds.
+    return stamp * 1000 if stamp < 100_000_000_000 else stamp
+
+
+def fetch_candles(symbol: str, timeframe: str, interval_ms: int) -> list[Candle]:
+    url = f"{CHARTS_URL}/trade/{symbol}/{timeframe}"
+    payload = request_json(url, params={"count": CANDLE_LIMIT})
+    now_ms = int(time.time() * 1000)
+    unique: dict[int, Candle] = {}
+    for row in payload.get("candles", []):
+        try:
+            candle = Candle(
+                time=_timestamp_ms(row["time"]),
+                open=float(row["open"]), high=float(row["high"]),
+                low=float(row["low"]), close=float(row["close"]),
+                volume=float(row.get("volume", 0) or 0),
+            )
+            if not all(math.isfinite(v) for v in (candle.open, candle.high, candle.low, candle.close)):
+                continue
+            if candle.high < max(candle.open, candle.close, candle.low):
+                continue
+            if candle.low > min(candle.open, candle.close, candle.high):
+                continue
+            if candle.time + interval_ms <= now_ms:
+                unique[candle.time] = candle
+        except (KeyError, TypeError, ValueError, OverflowError):
+            continue
+    return [unique[key] for key in sorted(unique)]
+
+
+def candle_is_stale(candle: Candle, interval_ms: int, now_ms: int | None = None) -> bool:
+    """Allow at most one full bar of lag; reject future or older candles."""
+    now_ms = int(time.time() * 1000) if now_ms is None else int(now_ms)
+    expected_latest_open = (now_ms // interval_ms) * interval_ms - interval_ms
+    lag_ms = expected_latest_open - candle.time
+    return lag_ms < 0 or lag_ms > interval_ms
+
+
+# ---------------------------------------------------------------------------
+# SQZMOM_LB: exact LazyBear histogram `val` and bcolor semantics
+# ---------------------------------------------------------------------------
+def sma(values: list[float | None], length: int) -> list[float | None]:
+    out: list[float | None] = [None] * len(values)
+    for i in range(length - 1, len(values)):
+        window = values[i - length + 1:i + 1]
+        if all(value is not None for value in window):
+            out[i] = sum(float(value) for value in window) / length
+    return out
+
+
+def rolling_extreme(values: list[float], length: int, highest: bool) -> list[float | None]:
+    out: list[float | None] = [None] * len(values)
+    fn = max if highest else min
+    for i in range(length - 1, len(values)):
+        out[i] = fn(values[i - length + 1:i + 1])
+    return out
+
+
+def linreg_endpoint(values: list[float | None], length: int) -> list[float | None]:
+    """Equivalent to Pine linreg(source, length, 0)."""
+    out: list[float | None] = [None] * len(values)
+    x_mean = (length - 1) / 2.0
+    denominator = sum((x - x_mean) ** 2 for x in range(length))
+    for i in range(length - 1, len(values)):
+        window = values[i - length + 1:i + 1]
+        if any(value is None for value in window):
+            continue
+        y_mean = sum(float(value) for value in window) / length
+        slope = sum((x - x_mean) * (float(window[x]) - y_mean) for x in range(length)) / denominator
+        out[i] = y_mean + slope * (length - 1 - x_mean)
+    return out
+
+
+def sqzmom_histogram(candles: list[Candle]) -> list[float | None]:
+    """LazyBear: linreg(close - avg(avg(highest, lowest), sma(close)), 20, 0)."""
+    highs = [c.high for c in candles]
+    lows = [c.low for c in candles]
+    closes: list[float | None] = [c.close for c in candles]
+    highest = rolling_extreme(highs, KC_LENGTH, True)
+    lowest = rolling_extreme(lows, KC_LENGTH, False)
+    close_average = sma(closes, KC_LENGTH)
+    source: list[float | None] = [None] * len(candles)
+    for i in range(len(candles)):
+        if highest[i] is None or lowest[i] is None or close_average[i] is None:
+            continue
+        mid_hl = (float(highest[i]) + float(lowest[i])) / 2.0
+        source[i] = closes[i] - ((mid_hl + float(close_average[i])) / 2.0)
+    return linreg_endpoint(source, KC_LENGTH)
+
+
+def histogram_color(value: float, previous: float) -> str:
+    # Pine: val>0 ? (val>nz(val[1]) ? lime : green)
+    #                 : (val<nz(val[1]) ? red : maroon)
+    if value > 0.0:
+        return "LIGHT_GREEN" if value > previous else "DARK_GREEN"
+    return "LIGHT_RED" if value < previous else "DARK_RED"
+
+
+def histogram_colors(histogram: list[float | None]) -> list[str | None]:
+    colors: list[str | None] = [None] * len(histogram)
+    for i, value in enumerate(histogram):
+        if value is None:
+            continue
+        previous = histogram[i - 1] if i > 0 else None
+        colors[i] = histogram_color(float(value), 0.0 if previous is None else float(previous))
+    return colors
+
+
+def sqzmom_direction_from_colors(last_three: list[str | None]) -> str | None:
+    """Scanner 7.3 rule: latest closed color + either of prior two colors."""
+    if len(last_three) != 3 or any(color is None for color in last_three):
+        return None
+    previous_two = last_three[:2]
+    latest = last_three[2]
+    if latest == "DARK_GREEN" and "LIGHT_GREEN" in previous_two:
+        return "SELL"
+    if latest == "LIGHT_RED" and "DARK_RED" in previous_two:
+        return "SELL"
+    if latest == "DARK_RED" and "LIGHT_RED" in previous_two:
+        return "BUY"
+    if latest == "LIGHT_GREEN" and "DARK_GREEN" in previous_two:
+        return "BUY"
+    return None
+
+
+def adx_values(candles: list[Candle], length: int = ADX_LENGTH) -> list[float | None]:
+    """Calculate standard Wilder ADX from the supplied candle timeframe."""
+    n = len(candles)
+    result: list[float | None] = [None] * n
+    if n < (2 * length):
+        return result
+
+    plus_dm: list[float] = [0.0] * n
+    minus_dm: list[float] = [0.0] * n
+    true_range: list[float] = [0.0] * n
+    for i in range(1, n):
+        up_move = candles[i].high - candles[i - 1].high
+        down_move = candles[i - 1].low - candles[i].low
+        plus_dm[i] = up_move if up_move > down_move and up_move > 0 else 0.0
+        minus_dm[i] = down_move if down_move > up_move and down_move > 0 else 0.0
+        true_range[i] = max(
+            candles[i].high - candles[i].low,
+            abs(candles[i].high - candles[i - 1].close),
+            abs(candles[i].low - candles[i - 1].close),
+        )
+
+    smoothed_tr: list[float | None] = [None] * n
+    smoothed_plus: list[float | None] = [None] * n
+    smoothed_minus: list[float | None] = [None] * n
+    first = length
+    smoothed_tr[first] = sum(true_range[1:first + 1])
+    smoothed_plus[first] = sum(plus_dm[1:first + 1])
+    smoothed_minus[first] = sum(minus_dm[1:first + 1])
+    for i in range(first + 1, n):
+        smoothed_tr[i] = float(smoothed_tr[i - 1]) - float(smoothed_tr[i - 1]) / length + true_range[i]
+        smoothed_plus[i] = float(smoothed_plus[i - 1]) - float(smoothed_plus[i - 1]) / length + plus_dm[i]
+        smoothed_minus[i] = float(smoothed_minus[i - 1]) - float(smoothed_minus[i - 1]) / length + minus_dm[i]
+
+    dx: list[float | None] = [None] * n
+    for i in range(first, n):
+        tr = smoothed_tr[i]
+        if tr is None or tr == 0:
+            continue
+        pdi = 100.0 * float(smoothed_plus[i]) / tr
+        mdi = 100.0 * float(smoothed_minus[i]) / tr
+        denominator = pdi + mdi
+        if denominator:
+            dx[i] = 100.0 * abs(pdi - mdi) / denominator
+
+    seed_index = 2 * length - 1
+    if seed_index >= n or any(v is None for v in dx[first:seed_index + 1]):
+        return result
+    result[seed_index] = sum(float(v) for v in dx[first:seed_index + 1]) / length
+    for i in range(seed_index + 1, n):
+        if dx[i] is not None and result[i - 1] is not None:
+            result[i] = ((float(result[i - 1]) * (length - 1)) + float(dx[i])) / length
+    return result
+
+
+def detect_sqzmom_signal(candles: list[Candle]) -> tuple[str | None, list[str] | None, str | None]:
+    histogram = sqzmom_histogram(candles)
+    colors = histogram_colors(histogram)
+    latest_color = colors[-1] if colors else None
+    last_three = colors[-3:]
+    if len(last_three) != 3 or any(color is None for color in last_three):
+        return None, None, latest_color
+    pattern = [str(color) for color in last_three]
+    return sqzmom_direction_from_colors(last_three), pattern, latest_color
+
+
+
+def ema(values: list[float], length: int) -> list[float | None]:
+    """Recursive EMA seeded with the first source value."""
+    out: list[float | None] = [None] * len(values)
+    if not values:
+        return out
+    alpha = 2.0 / (length + 1.0)
+    previous = values[0]
+    out[0] = previous
+    for i in range(1, len(values)):
+        previous = alpha * values[i] + (1.0 - alpha) * previous
+        out[i] = previous
+    return out
+
+
+# ---------------------------------------------------------------------------
+# Trend-exhaustion filter (5m, closed candles only)
+# ---------------------------------------------------------------------------
+EXHAUSTION_RSI_LENGTH = 14
+EXHAUSTION_EMA_LENGTH = 20
+EXHAUSTION_ATR_LENGTH = 14
+EXHAUSTION_LOOKBACK = 30
+EXHAUSTION_PIVOT_LEFT = 3
+EXHAUSTION_PIVOT_RIGHT = 3
+EXHAUSTION_MAX_PIVOT_AGE = 6
+EXHAUSTION_ATR_DISTANCE = 1.5
+
+
+def rsi_values(closes: list[float], length: int = EXHAUSTION_RSI_LENGTH) -> list[float | None]:
+    out: list[float | None] = [None] * len(closes)
+    if len(closes) <= length:
+        return out
+    changes = [closes[i] - closes[i - 1] for i in range(1, len(closes))]
+    gains = [max(change, 0.0) for change in changes]
+    losses = [max(-change, 0.0) for change in changes]
+    avg_gain = sum(gains[:length]) / length
+    avg_loss = sum(losses[:length]) / length
+    out[length] = 100.0 if avg_loss == 0 else 100.0 - 100.0 / (1.0 + avg_gain / avg_loss)
+    for i in range(length + 1, len(closes)):
+        avg_gain = ((avg_gain * (length - 1)) + gains[i - 1]) / length
+        avg_loss = ((avg_loss * (length - 1)) + losses[i - 1]) / length
+        out[i] = 100.0 if avg_loss == 0 else 100.0 - 100.0 / (1.0 + avg_gain / avg_loss)
+    return out
+
+
+def atr_values(candles: list[Candle], length: int = EXHAUSTION_ATR_LENGTH) -> list[float | None]:
+    out: list[float | None] = [None] * len(candles)
+    if len(candles) < length:
+        return out
+    true_ranges = []
+    for i, candle in enumerate(candles):
+        previous_close = candles[i - 1].close if i else candle.close
+        true_ranges.append(max(candle.high - candle.low,
+                               abs(candle.high - previous_close),
+                               abs(candle.low - previous_close)))
+    current = sum(true_ranges[:length]) / length
+    out[length - 1] = current
+    for i in range(length, len(candles)):
+        current = ((current * (length - 1)) + true_ranges[i]) / length
+        out[i] = current
+    return out
+
+
+def _confirmed_pivots(values: list[float], left: int, right: int,
+                      start: int, end: int, highest: bool) -> list[int]:
+    pivots: list[int] = []
+    for i in range(max(start, left), min(end, len(values) - right - 1) + 1):
+        window = values[i-left:i+right+1]
+        center = values[i]
+        if highest:
+            valid = center == max(window) and any(center > v for j, v in enumerate(window) if j != left)
+        else:
+            valid = center == min(window) and any(center < v for j, v in enumerate(window) if j != left)
+        if valid:
+            pivots.append(i)
+    return pivots
+
+
+def exhaustion_blocks_signal(candles: list[Candle], direction: str) -> bool:
+    """True only when overextension and opposing confirmed RSI divergence coincide."""
+    if direction not in ("BUY", "SELL") or len(candles) < 60:
+        return False
+    closes = [c.close for c in candles]
+    ema_series = ema(closes, EXHAUSTION_EMA_LENGTH)
+    atr_series = atr_values(candles)
+    rsi_series = rsi_values(closes)
+    last_ema, last_atr = ema_series[-1], atr_series[-1]
+    if last_ema is None or last_atr is None or last_atr <= 0:
+        return False
+    distance = closes[-1] - float(last_ema)
+    overextended = (distance >= EXHAUSTION_ATR_DISTANCE * float(last_atr)
+                    if direction == "BUY" else
+                    distance <= -EXHAUSTION_ATR_DISTANCE * float(last_atr))
+    if not overextended:
+        return False
+
+    end = len(candles) - EXHAUSTION_PIVOT_RIGHT - 1
+    start = max(EXHAUSTION_PIVOT_LEFT, len(candles) - EXHAUSTION_LOOKBACK)
+    price_values = [c.high for c in candles] if direction == "BUY" else [c.low for c in candles]
+    pivots = _confirmed_pivots(price_values, EXHAUSTION_PIVOT_LEFT,
+                               EXHAUSTION_PIVOT_RIGHT, start, end,
+                               highest=(direction == "BUY"))
+    # The newest pivot must be recent and RSI must have a value at both pivots.
+    pivots = [i for i in pivots if rsi_series[i] is not None]
+    if len(pivots) < 2 or (len(candles) - 1 - pivots[-1]) > EXHAUSTION_MAX_PIVOT_AGE:
+        return False
+    older, newer = pivots[-2], pivots[-1]
+    if direction == "BUY":
+        return (price_values[newer] > price_values[older]
+                and float(rsi_series[newer]) < float(rsi_series[older]))
+    return (price_values[newer] < price_values[older]
+            and float(rsi_series[newer]) > float(rsi_series[older]))
+
+
+def macd_direction(candles: list[Candle]) -> str | None:
+    """Standard MACD(12,26,9) direction from the latest closed candle.
+
+    BUY when MACD line is above its signal line; SELL when below.
+    """
+    if len(candles) < MACD_SLOW + MACD_SIGNAL:
+        return None
+    closes = [c.close for c in candles]
+    fast = ema(closes, MACD_FAST)
+    slow = ema(closes, MACD_SLOW)
+    macd_line: list[float] = []
+    for f, sl in zip(fast, slow):
+        if f is None or sl is None:
+            continue
+        macd_line.append(float(f) - float(sl))
+    if len(macd_line) < MACD_SIGNAL:
+        return None
+    signal_line = ema(macd_line, MACD_SIGNAL)
+    if not signal_line or signal_line[-1] is None:
+        return None
+    if macd_line[-1] > float(signal_line[-1]):
+        return "BUY"
+    if macd_line[-1] < float(signal_line[-1]):
+        return "SELL"
+    return None
+
+
+def symbol_macd_confirmation_direction(
+    macd_15m_direction: str | None, macd_1h_direction: str | None
+) -> str | None:
+    """Return a direction only when the symbol's closed 15m and 1h MACD agree."""
+    if macd_15m_direction in ("BUY", "SELL") and macd_15m_direction == macd_1h_direction:
+        return macd_15m_direction
+    return None
+
+
+def analyze_candles(sqz_candles: list[Candle], candles_15m: list[Candle],
+                    btc_display_sqz_candles: list[Candle] | None = None,
+                    macd_1h_candles: list[Candle] | None = None) -> dict[str, Any]:
+    """Analyze closed candles: SQZMOM/ADX 5m and MACD confirmation 15m + 1h."""
+    if len(sqz_candles) < 60 or len(candles_15m) < MACD_SLOW + MACD_SIGNAL:
+        return {"reason": "insufficient_history", "sqz_count": len(sqz_candles),
+                "candles_15m_count": len(candles_15m)}
+    if candle_is_stale(sqz_candles[-1], SQZ_INTERVAL_MS):
+        return {"reason": "stale_candles", "timeframe": SQZ_TIMEFRAME,
+                "candle_time": sqz_candles[-1].time}
+    if candle_is_stale(candles_15m[-1], INTERVAL_15M_MS):
+        return {"reason": "stale_candles", "timeframe": TF_15M,
+                "candle_time": candles_15m[-1].time}
+    if not macd_1h_candles or len(macd_1h_candles) < MACD_SLOW + MACD_SIGNAL:
+        return {"reason": "insufficient_history", "timeframe": MACD_TIMEFRAME,
+                "macd_1h_count": len(macd_1h_candles or [])}
+    if candle_is_stale(macd_1h_candles[-1], MACD_INTERVAL_MS):
+        return {"reason": "stale_candles", "timeframe": MACD_TIMEFRAME,
+                "candle_time": macd_1h_candles[-1].time}
+
+    sqz_direction, pattern, last_sqz_color = detect_sqzmom_signal(sqz_candles)
+    adx_series = adx_values(sqz_candles)
+    last_adx = adx_series[-1] if adx_series else None
+    adx_confirmed = last_adx is not None and last_adx > ADX_MINIMUM
+
+    # Per-symbol confirmation uses MACD 15m + 1h only.
+    # MACD 5m is retained for diagnostics and never gates a signal.
+    macd_5m_direction = macd_direction(sqz_candles)
+    macd_15m_direction = macd_direction(candles_15m)
+    macd_1h_direction = macd_direction(macd_1h_candles)
+    macd_confirmed_direction = symbol_macd_confirmation_direction(
+        macd_15m_direction, macd_1h_direction
+    )
+    macd_confirmed = macd_confirmed_direction in ("BUY", "SELL")
+    confirmed_direction = (
+        sqz_direction if adx_confirmed and macd_confirmed
+        and sqz_direction == macd_confirmed_direction else None
+    )
+
+    exhaustion_blocked = bool(
+        confirmed_direction and exhaustion_blocks_signal(sqz_candles, confirmed_direction)
+    )
+    if exhaustion_blocked:
+        confirmed_direction = None
+
+    btc_sqz_15m_color = "N/A"
+    if btc_display_sqz_candles:
+        display_hist = histogram_colors(sqzmom_histogram(btc_display_sqz_candles))
+        btc_sqz_15m_color = display_hist[-1] if display_hist and display_hist[-1] else "N/A"
+
+    return {
+        "reason": "signal" if confirmed_direction else "no_signal",
+        "direction": confirmed_direction,
+        "sqzmom_direction": sqz_direction,
+        "sqzmom_pattern": pattern,
+        "last_sqzmom_color": last_sqz_color or "N/A",
+        "last_sqzmom_5m_color": last_sqz_color or "N/A",
+        "last_sqzmom_15m_color": btc_sqz_15m_color,
+        "adx_5m": round(last_adx, 4) if last_adx is not None else None,
+        "adx_confirmed": adx_confirmed,
+        "macd_5m_direction": macd_5m_direction or "N/A",
+        "macd_15m_direction": macd_15m_direction or "N/A",
+        "macd_1h_direction": macd_1h_direction or "N/A",
+        "macd_confirmed": macd_confirmed,
+        "exhaustion_blocked": exhaustion_blocked,
+        "candle_time": candles_15m[-1].time,
+        "sqz_candle_time": sqz_candles[-1].time,
+        "change1h": change_1h(candles_15m),
+    }
+
+
+def analyze_market(symbol: str, is_btc: bool = False) -> tuple[str, dict[str, Any]]:
+    try:
+        sqz_5m = fetch_candles(symbol, SQZ_TIMEFRAME, SQZ_INTERVAL_MS)
+        candles_15m = fetch_candles(symbol, TF_15M, INTERVAL_15M_MS)
+        macd_1h = fetch_candles(symbol, MACD_TIMEFRAME, MACD_INTERVAL_MS)
+        btc_sqz_15m = candles_15m if is_btc else None
+        return symbol, analyze_candles(sqz_5m, candles_15m, btc_sqz_15m, macd_1h)
+    except Exception as exc:
+        LOG.warning("Market %s skipped: %s", symbol, exc)
+        return symbol, {"reason": "fetch_or_analysis_error", "error": str(exc)}
+
+
+# ---------------------------------------------------------------------------
+# Scanner 7.1 reporting-only BTC indicators (does not feed signal generation)
+# ---------------------------------------------------------------------------
+def fetch_btc_reporting_indicators() -> dict[str, Any]:
+    """Fetch BTC 1h RSI and TradingView Technical Ratings (All) for display only."""
+    columns = ["RSI|60"] + [
+        "Recommend.All" if not suffix else f"Recommend.All|{suffix}"
+        for suffix in TV_INTERVAL_COLUMNS.values()
+    ]
+    result: dict[str, Any] = {"rsi_1h": None, "ratings": {key: None for key in TV_INTERVAL_COLUMNS}}
+    # Kraken's BTC spot ticker is the TradingView reference for the BTC market rating.
+    for ticker in ("KRAKEN:XBTUSD", "KRAKEN:BTCUSD"):
+        try:
+            response = SESSION.post(
+                TV_SCAN_URL,
+                json={"symbols": {"tickers": [ticker]}, "columns": columns},
+                timeout=20,
+            )
+            response.raise_for_status()
+            payload = response.json()
+            rows = payload.get("data", []) if isinstance(payload, dict) else []
+            if not rows:
+                continue
+            values = rows[0].get("d", [])
+            if values and values[0] is not None:
+                result["rsi_1h"] = float(values[0])
+            for index, timeframe in enumerate(TV_INTERVAL_COLUMNS, start=1):
+                value = values[index] if index < len(values) else None
+                if value is None:
+                    continue
+                score = float(value)
+                result["ratings"][timeframe] = (
+                    "BULLISH" if score > 0.1 else "BEARISH" if score < -0.1 else "NEUTRAL"
+                )
+            return result
+        except Exception as exc:
+            LOG.warning("TradingView BTC reporting indicators unavailable for %s: %s", ticker, exc)
+    return result
+
+
+def unanimous_rating_direction(indicators: dict[str, Any] | None) -> str | None:
+    """Return BUY/SELL only when BTC Technical Ratings agree on 5m, 15m, 1h and 4h.
+
+    The 1d rating remains report-only and is deliberately excluded from this gate.
+    """
+    if not isinstance(indicators, dict):
+        return None
+    ratings = indicators.get("ratings")
+    if not isinstance(ratings, dict):
+        return None
+    required_timeframes = ("5m", "15m", "1h", "4h")
+    values = [ratings.get(timeframe) for timeframe in required_timeframes]
+    if any(value not in ("BULLISH", "BEARISH") for value in values):
+        return None
+    if len(set(values)) != 1:
+        return None
+    return "BUY" if values[0] == "BULLISH" else "SELL"
+
+
+def unanimous_btc_macd_direction(data: dict[str, Any] | None) -> str | None:
+    """Return BTC's 1h closed-candle MACD direction for the global signal gate."""
+    if not isinstance(data, dict):
+        return None
+    direction = data.get("macd_1h_direction")
+    return direction if direction in ("BUY", "SELL") else None
+
+
+def filter_signals_by_direction(
+    items: list[dict[str, Any]], direction: str | None
+) -> list[dict[str, Any]]:
+    """Reporting-only filter; the underlying signal engine is not modified."""
+    if direction not in ("BUY", "SELL"):
+        return []
+    return [item for item in items if item.get("direction") == direction]
+
+
+def top_daily_mover_rows(
+    tickers: dict[str, dict], symbols: list[str], changes_1h: dict[str, float | None],
+    direction: str, limit: int = 10,
+) -> list[dict[str, Any]]:
+    rows = []
+    for symbol in symbols:
+        daily = ticker_change_24h(tickers.get(symbol))
+        if daily is not None and ((direction == "BUY" and daily > 0) or
+                                  (direction == "SELL" and daily < 0)):
+            rows.append({"symbol": symbol, "change24h": daily,
+                         "change1h": changes_1h.get(symbol)})
+    if direction == "BUY":
+        rows.sort(key=lambda row: row["change24h"], reverse=True)
+    elif direction == "SELL":
+        rows.sort(key=lambda row: row["change24h"])
+    else:
+        return []
+    return rows[:limit]
+
+
+def btc_reporting_lines(indicators: dict[str, Any]) -> list[str]:
+    rsi = indicators.get("rsi_1h")
+    lines = ["BTC INDICATORS",
+             f"RSI 1h: {float(rsi):.2f}" if rsi is not None else "RSI 1h: N/A",
+             "Technical Ratings (All):"]
+    ratings = indicators.get("ratings", {})
+    for timeframe in TV_INTERVAL_COLUMNS:
+        lines.append(f"{timeframe}: {ratings.get(timeframe) or 'N/A'}")
+    return lines
+
+
+def top_mover_report_lines(movers: list[dict[str, Any]], direction: str | None) -> list[str]:
+    if not direction:
+        return []
+    lines = ["", f"TOP 10 KRAKEN FUTURES | {direction} BIAS"]
+    if movers:
+        for row in movers:
+            icon = "🟢" if direction == "BUY" else "🔴"
+            lines.append(f"{icon} {row['symbol']} | 24h: {fmt_pct(row['change24h'])} | 1h: {fmt_pct(row['change1h'])}")
+    else:
+        lines.append("No eligible daily movers with available price data.")
+    return lines
+
+
+# ---------------------------------------------------------------------------
+# Price-change data and report formatting
+# ---------------------------------------------------------------------------
+def ticker_change_24h(ticker: dict | None) -> float | None:
+    if not ticker:
+        return None
+    try:
+        value = ticker.get("change24h")
+        if value is not None:
+            return float(value)
+        last = ticker.get("last")
+        open24 = ticker.get("open24h")
+        if last is not None and open24 not in (None, 0, "0"):
+            return (float(last) / float(open24) - 1.0) * 100.0
+    except (TypeError, ValueError, ZeroDivisionError):
+        pass
+    return None
+
+
+def change_1h(candles: list[Candle]) -> float | None:
+    """Last closed 15m close versus the close exactly four candles earlier."""
+    if len(candles) < 5:
+        return None
+    last_five = candles[-5:]
+    if any(last_five[i].time - last_five[i - 1].time != INTERVAL_15M_MS for i in range(1, 5)):
+        return None
+    reference, latest = last_five[0].close, last_five[-1].close
+    if reference == 0:
+        return None
+    return (latest / reference - 1.0) * 100.0
+
+
+def fmt_pct(value: float | None) -> str:
+    return "N/A" if value is None else f"{value:+.2f}%"
+
+
+def signal_line(item: dict[str, Any], prefix: str = "") -> str:
+    direction = item["direction"]
+    icon = "🟢" if direction == "BUY" else "🔴"
+    adx = item.get("adx_5m")
+    adx_text = "N/A" if adx is None else f"{float(adx):.2f}"
+    return (f"{prefix}{icon} {item['symbol']} | {direction} | ADX: {adx_text} | "
+            f"24h: {fmt_pct(item.get('change24h'))} | 1h: {fmt_pct(item.get('change1h'))}")
+
+
+def btc_status_line(symbol: str, data: dict[str, Any]) -> str:
+    return (
+        f"BTC: {symbol} | NO CONFIRMED SIGNAL | "
+        f"SQZMOM 15m latest histogram color: {data.get('last_sqzmom_15m_color', 'N/A')} | "
+        f"BTC MACD (5m/15m display-only; 1h global gate): {data.get('macd_5m_direction', 'N/A')}/"
+        f"{data.get('macd_15m_direction', 'N/A')}/{data.get('macd_1h_direction', 'N/A')}"
+    )
+
+
+def sort_signals(items: list[dict[str, Any]], priority_direction: str) -> list[dict[str, Any]]:
+    """Aligned direction first; BUY strongest gain and SELL largest drop first."""
+    def rank(item: dict[str, Any]) -> tuple[int, int, int, float]:
+        direction = item["direction"]
+        value = item.get("change24h")
+        aligned_rank = 0 if priority_direction in ("BUY", "SELL") and direction == priority_direction else 1
+        direction_rank = 0 if direction == "BUY" else 1
+        missing_rank = 1 if value is None else 0
+        if value is None:
+            movement_rank = 0.0
+        elif direction == "BUY":
+            movement_rank = -float(value)  # greatest positive change first
+        else:
+            movement_rank = float(value)   # most negative change first
+        return aligned_rank, direction_rank, missing_rank, movement_rank
+    return sorted(items, key=rank)
+
+
+
+def build_report(btc_symbol: str, btc_data: dict[str, Any], btc_ticker: dict | None,
+                 alt_items: list[dict[str, Any]], indicators: dict[str, Any] | None = None,
+                 movers: list[dict[str, Any]] | None = None, mover_direction: str | None = None) -> str:
+    lines = ["Scanner 7.91 | Kraken Futures | SQZMOM 5m + ADX 5m + MACD 15m/1h (12,26,9) + BTC MACD 1h global gate"]
+    btc_direction = btc_data.get("direction")
+    if btc_direction in ("BUY", "SELL"):
+        btc_item = {
+            "symbol": btc_symbol,
+            "direction": btc_direction,
+            "change24h": ticker_change_24h(btc_ticker),
+            "change1h": btc_data.get("change1h"),
+            "adx_5m": btc_data.get("adx_5m"),
+        }
+        # When BTC has a confirmed signal, show only its signal in the BTC section.
+        lines.append(signal_line(btc_item, prefix="BTC: "))
+        priority_direction = btc_direction
+    else:
+        # With no BTC signal, display the latest SQZMOM color and BTC MACD states.
+        lines.append(btc_status_line(btc_symbol, btc_data))
+        priority_direction = unanimous_btc_macd_direction(btc_data)
+
+    # BTC-only informational indicators are placed immediately after BTC status/signal.
+    if indicators is not None:
+        lines.extend([""] + btc_reporting_lines(indicators))
+
+    # Only signals that passed the global BTC direction gate are supplied here.
+    # The aligned group is sorted by the existing movement-based ranking.
+    ordered = sort_signals(alt_items, priority_direction)
+    if ordered:
+        lines.extend(signal_line(item) for item in ordered)
+    else:
+        lines.append("No confirmed altcoin signals.")
+    lines.extend(top_mover_report_lines(movers or [], mover_direction))
+    return "\n".join(lines)
+
+def stale_data_report(stale_symbols: list[str]) -> str:
+    shown = ", ".join(stale_symbols[:20])
+    if len(stale_symbols) > 20:
+        shown += f", and {len(stale_symbols) - 20} more"
+    return (
+        "Scanner 7.91 | DATA DELAY - SIGNALS WITHHELD\n"
+        "No BUY or SELL signals are being reported because the latest closed "
+        "5-minute SQZMOM/ADX or 15-minute/1-hour MACD candle data is more than one full candle "
+        "behind the latest expected closed candle.\n"
+        f"Delayed symbols: {shown}\n"
+        "Scanning will resume when candle data is current."
+    )
+
+
+# ---------------------------------------------------------------------------
+# State and Telegram
+# ---------------------------------------------------------------------------
+def load_state() -> dict:
+    if not STATE_PATH.exists():
+        return {"schema_version": 791, STATE_KEY: {
+            "last_stale_fingerprint": None,
+            "signal_cooldowns_until": {},
+        }}
+    try:
+        state = json.loads(STATE_PATH.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        raise RuntimeError(f"Could not read state file {STATE_PATH}: {exc}") from exc
+    if not isinstance(state, dict):
+        raise RuntimeError("state.json must contain a JSON object")
+    data = state.setdefault(STATE_KEY, {})
+    data.setdefault("last_stale_fingerprint", None)
+    data.setdefault("signal_cooldowns_until", {})
+    if not isinstance(data["signal_cooldowns_until"], dict):
+        data["signal_cooldowns_until"] = {}
+    state["schema_version"] = 791
+    return state
+
+
+def save_state(state: dict) -> None:
+    STATE_PATH.parent.mkdir(parents=True, exist_ok=True)
+    tmp = STATE_PATH.with_suffix(STATE_PATH.suffix + ".tmp")
+    tmp.write_text(json.dumps(state, ensure_ascii=False, indent=2), encoding="utf-8")
+    tmp.replace(STATE_PATH)
+
+
+def send_telegram(message: str) -> bool:
+    """Return True only when Telegram confirms delivery of every message chunk."""
+    token = os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
+    chat_id = os.getenv("TELEGRAM_CHAT_ID", "").strip()
+    if not token or not chat_id:
+        LOG.warning("Telegram secrets are not configured; no delivery confirmed")
+        LOG.info("REPORT NOT SENT\n%s", message)
+        return False
+
+    url = f"https://api.telegram.org/bot{token}/sendMessage"
+    chunks: list[str] = []
+    current = ""
+    for line in message.splitlines():
+        candidate = f"{current}\n{line}" if current else line
+        if len(candidate) > 3900 and current:
+            chunks.append(current)
+            current = line
+        else:
+            current = candidate
+    if current:
+        chunks.append(current)
+
+    try:
+        for chunk in chunks:
+            response = SESSION.post(url, json={
+                "chat_id": chat_id,
+                "text": chunk,
+                "disable_web_page_preview": True,
+            }, timeout=25)
+            response.raise_for_status()
+            result = response.json()
+            if not result.get("ok"):
+                raise RuntimeError(f"Telegram rejected message: {result}")
+    except Exception as exc:
+        LOG.error("Telegram delivery was not confirmed: %s", exc)
+        return False
+    return True
+
+
+def _active_signal_cooldowns(cooldowns: dict[str, Any], now_ms: int) -> dict[str, int]:
+    """Return only unexpired per-symbol cooldowns, normalizing persisted values."""
+    active: dict[str, int] = {}
+    for symbol, until in cooldowns.items():
+        try:
+            expiry = int(until)
+        except (TypeError, ValueError, OverflowError):
+            continue
+        if expiry > now_ms:
+            active[str(symbol).upper()] = expiry
+    return active
+
+
+def _filter_signals_by_cooldown(
+    items: list[dict[str, Any]], cooldowns: dict[str, int]
+) -> list[dict[str, Any]]:
+    """BUY and SELL share the same cooldown key for each symbol."""
+    return [item for item in items if str(item.get("symbol", "")).upper() not in cooldowns]
+
+
+def run() -> int:
+    state = load_state()
+    scanner_state = state[STATE_KEY]
+    # One-hour cooldowns are shared by BUY and SELL for each symbol.
+    now_ms = int(time.time() * 1000)
+    cooldowns = _active_signal_cooldowns(
+        scanner_state.get("signal_cooldowns_until", {}), now_ms
+    )
+
+    instruments = get_instruments()
+    tickers = get_tickers()
+    symbols = sorted({str(item.get("symbol", "")).upper() for item in instruments if item.get("symbol")})
+    btc_symbol = pick_btc_symbol(instruments)
+    btc_reporting_indicators = fetch_btc_reporting_indicators()
+
+    # BTC is always evaluated first and is the direction-priority reference.
+    btc_name, btc_data = analyze_market(btc_symbol, is_btc=True)
+    if btc_name != btc_symbol:
+        raise RuntimeError("BTC analysis returned an unexpected symbol")
+    if btc_data.get("reason") == "stale_candles":
+        stale_symbols = [btc_symbol]
+        fingerprint = ",".join(stale_symbols)
+        if scanner_state.get("last_stale_fingerprint") != fingerprint:
+            send_telegram(stale_data_report(stale_symbols))
+        scanner_state["last_stale_fingerprint"] = fingerprint
+        save_state(state)
+        LOG.warning("Signals withheld: stale BTC indicator data")
+        return 0
+    if btc_data.get("reason") in {"fetch_or_analysis_error", "insufficient_history"}:
+        message = (
+            "Scanner 7.91 | DATA UNAVAILABLE - SIGNALS WITHHELD\n"
+            "BTC 5-minute SQZMOM and ADX / 15-minute and 1-hour MACD (12,26,9) data could not be verified. "
+            "No BUY or SELL signals are being reported."
+        )
+        send_telegram(message)
+        LOG.error("Signals withheld: BTC data unavailable: %s", btc_data)
+        return 0
+
+    alt_symbols = [symbol for symbol in symbols if symbol != btc_symbol]
+    analysis_results: list[tuple[str, dict[str, Any]]] = []
+    errors = 0
+    with ThreadPoolExecutor(max_workers=WORKERS) as pool:
+        futures = {pool.submit(analyze_market, symbol, False): symbol for symbol in alt_symbols}
+        for future in as_completed(futures):
+            symbol, data = future.result()
+            analysis_results.append((symbol, data))
+
+    # Fail closed globally if any scanned symbol's 5m SQZMOM/ADX candle or
+    # 15m/1h MACD candle is more than one full candle behind.
+    stale_symbols = sorted(
+        symbol for symbol, data in analysis_results
+        if data.get("reason") == "stale_candles"
+    )
+    if stale_symbols:
+        fingerprint = ",".join(stale_symbols)
+        if scanner_state.get("last_stale_fingerprint") != fingerprint:
+            send_telegram(stale_data_report(stale_symbols))
+        scanner_state["last_stale_fingerprint"] = fingerprint
+        save_state(state)
+        LOG.warning("Signals withheld: stale 5m SQZMOM/ADX or 15m/1h MACD candle data for %s", fingerprint)
+        return 0
+
+    # Fresh data restored: permit a future stale incident to generate a notice.
+    scanner_state["last_stale_fingerprint"] = None
+
+    detected_alt_signals: list[dict[str, Any]] = []
+    for symbol, data in analysis_results:
+        if data.get("reason") == "fetch_or_analysis_error":
+            errors += 1
+            continue
+        if data.get("reason") != "signal":
+            continue
+        candle_time = int(data["candle_time"])
+        detected_alt_signals.append({
+            "symbol": symbol,
+            "direction": data["direction"],
+            "change24h": ticker_change_24h(tickers.get(symbol)),
+            "change1h": data.get("change1h"),
+            "adx_5m": data.get("adx_5m"),
+            "candle_time": candle_time,
+        })
+
+    # FINAL GLOBAL BTC GATE: only BTC 1h MACD is required,
+    # and BTC Technical Ratings must be unanimous on 5m/15m/1h/4h.
+    # Both references must point in the same direction; otherwise fail closed.
+    btc_macd_direction = unanimous_btc_macd_direction(btc_data)
+    btc_rating_direction = unanimous_rating_direction(btc_reporting_indicators)
+    report_direction = (
+        btc_macd_direction if btc_macd_direction == btc_rating_direction else None
+    )
+    aligned_alt_signals = filter_signals_by_direction(detected_alt_signals, report_direction)
+
+    # Keep the existing per-symbol, shared BUY/SELL cooldown behavior.
+    btc_has_signal = btc_data.get("direction") in ("BUY", "SELL")
+    btc_signal_aligned = btc_has_signal and btc_data.get("direction") == report_direction
+    btc_signal_allowed = (
+        report_direction in ("BUY", "SELL")
+        and btc_signal_aligned
+        and btc_symbol.upper() not in cooldowns
+    )
+    eligible_alt_signals = _filter_signals_by_cooldown(aligned_alt_signals, cooldowns)
+    should_report = report_direction in ("BUY", "SELL") and (
+        btc_signal_allowed or bool(eligible_alt_signals)
+    )
+
+    if should_report:
+        # Never expose a BTC signal that conflicts with the unanimous ratings
+        # or is suppressed by its existing cooldown.
+        btc_report_data = btc_data
+        if btc_has_signal and not btc_signal_allowed:
+            btc_report_data = dict(btc_data)
+            btc_report_data["direction"] = None
+
+        one_hour_changes = {symbol: data.get("change1h") for symbol, data in analysis_results}
+        one_hour_changes[btc_symbol] = btc_data.get("change1h")
+        mover_rows = top_daily_mover_rows(
+            tickers, symbols, one_hour_changes, report_direction, 10
+        )
+        message = build_report(
+            btc_symbol, btc_report_data, tickers.get(btc_symbol), eligible_alt_signals,
+            indicators=btc_reporting_indicators, movers=mover_rows,
+            mover_direction=report_direction,
+        )
+        if send_telegram(message):
+            # Timestamp only after Telegram confirms successful delivery.
+            sent_at_ms = int(time.time() * 1000)
+            if btc_signal_allowed:
+                cooldowns[btc_symbol.upper()] = sent_at_ms + SIGNAL_COOLDOWN_MS
+            for item in eligible_alt_signals:
+                cooldowns[str(item["symbol"]).upper()] = sent_at_ms + SIGNAL_COOLDOWN_MS
+            LOG.info(
+                "REPORT_SENT direction=%s cooldown_started=%s btc_signal=%s "
+                "reported_alt_signals=%s detected_alt_signals=%s daily_top_ten=%s errors=%s",
+                report_direction,
+                len(([btc_symbol] if btc_signal_allowed else []) +
+                    [x["symbol"] for x in eligible_alt_signals]),
+                btc_report_data.get("direction"), len(eligible_alt_signals),
+                len(detected_alt_signals), len(mover_rows), errors,
+            )
+        else:
+            LOG.warning("Signal report was not delivered; no new cooldown was started")
+    else:
+        LOG.info(
+            "No report sent (btc_macd_direction=%s; btc_rating_direction=%s; cooling_symbols=%d; "
+            "btc_signal=%s; aligned_alt_signals_after_cooldown=%d; errors=%d)",
+            btc_macd_direction, btc_rating_direction, len(cooldowns), btc_has_signal,
+            len(eligible_alt_signals), errors,
+        )
+
+    scanner_state["signal_cooldowns_until"] = cooldowns
+    save_state(state)
+    return 0
+
+
+# ---------------------------------------------------------------------------
+# Small self-tests: run with `python scanner.py --self-test`.
+# ---------------------------------------------------------------------------
+def _self_test() -> None:
+    # Shared BUY/SELL per-symbol cooldown.
+    test_now = 1_000_000
+    active = _active_signal_cooldowns(
+        {"BTC": test_now + SIGNAL_COOLDOWN_MS, "OLD": test_now,
+         "BAD": "not-a-timestamp"}, test_now
+    )
+    assert active == {"BTC": test_now + SIGNAL_COOLDOWN_MS}
+    assert _filter_signals_by_cooldown(
+        [{"symbol": "BTC", "direction": "SELL"}], {"BTC": 2}
+    ) == []
+
+    expected = {
+        ("LIGHT_GREEN", "DARK_RED", "DARK_GREEN"): "SELL",
+        ("DARK_RED", "LIGHT_GREEN", "DARK_GREEN"): "SELL",
+        ("DARK_RED", "LIGHT_GREEN", "LIGHT_RED"): "SELL",
+        ("DARK_RED", "DARK_GREEN", "LIGHT_RED"): "SELL",
+        ("LIGHT_RED", "DARK_GREEN", "DARK_RED"): "BUY",
+        ("DARK_GREEN", "LIGHT_RED", "DARK_RED"): "BUY",
+        ("DARK_GREEN", "DARK_RED", "LIGHT_GREEN"): "BUY",
+        ("DARK_RED", "DARK_GREEN", "LIGHT_GREEN"): "BUY",
+    }
+    for colors, direction in expected.items():
+        assert sqzmom_direction_from_colors(list(colors)) == direction
+    assert sqzmom_direction_from_colors(["LIGHT_RED", "LIGHT_RED", "DARK_GREEN"]) is None
+
+    # Standard MACD(12,26,9), calculated from closed candles.
+    rising_15m = [Candle(i * INTERVAL_15M_MS, 100+i, 101+i, 99+i, 100+i) for i in range(160)]
+    falling_15m = [Candle(i * INTERVAL_15M_MS, 260-i, 261-i, 259-i, 260-i) for i in range(160)]
+    rising_5m = [Candle(i * SQZ_INTERVAL_MS, 100+i, 101+i, 99+i, 100+i) for i in range(160)]
+    falling_5m = [Candle(i * SQZ_INTERVAL_MS, 260-i, 261-i, 259-i, 260-i) for i in range(160)]
+    assert macd_direction(rising_15m) == "BUY"
+    assert macd_direction(falling_15m) == "SELL"
+    assert macd_direction(rising_5m) == "BUY"
+    assert macd_direction(falling_5m) == "SELL"
+    assert macd_direction(rising_15m[:20]) is None
+
+    # BTC global MACD gate: only 1h is required; 5m and 15m are ignored.
+    assert unanimous_btc_macd_direction({"macd_5m_direction":"SELL", "macd_15m_direction":"SELL", "macd_1h_direction":"BUY"}) == "BUY"
+    assert unanimous_btc_macd_direction({"macd_5m_direction":"BUY", "macd_15m_direction":"BUY", "macd_1h_direction":"SELL"}) == "SELL"
+    assert unanimous_btc_macd_direction({"macd_5m_direction":"BUY", "macd_15m_direction":"SELL", "macd_1h_direction":"BUY"}) == "BUY"
+    assert unanimous_btc_macd_direction({"macd_5m_direction":"BUY", "macd_15m_direction":"N/A", "macd_1h_direction":"SELL"}) == "SELL"
+    assert unanimous_btc_macd_direction({"macd_5m_direction":"BUY", "macd_15m_direction":"BUY", "macd_1h_direction":"N/A"}) is None
+
+    # Per-symbol MACD confirmation also ignores 5m and requires 15m + 1h.
+    assert symbol_macd_confirmation_direction("BUY", "BUY") == "BUY"
+    assert symbol_macd_confirmation_direction("SELL", "SELL") == "SELL"
+    assert symbol_macd_confirmation_direction("BUY", "SELL") is None
+    assert symbol_macd_confirmation_direction("N/A", "BUY") is None
+
+    adx_rising = [Candle(i * SQZ_INTERVAL_MS, 100+i, 101+i, 99+i, 100+i) for i in range(80)]
+    adx_flat = [Candle(i * SQZ_INTERVAL_MS, 100, 101, 99, 100) for i in range(80)]
+    assert adx_values(adx_rising)[-1] is not None and adx_values(adx_rising)[-1] > ADX_MINIMUM
+    flat_adx = adx_values(adx_flat)[-1]
+    assert flat_adx is None or flat_adx <= ADX_MINIMUM
+
+    neutral_candles = [Candle(i * SQZ_INTERVAL_MS, 100+i*.1, 101+i*.1, 99+i*.1, 100.5+i*.1) for i in range(100)]
+    assert exhaustion_blocks_signal(neutral_candles, "BUY") is False
+    assert exhaustion_blocks_signal(neutral_candles, "SELL") is False
+
+    # One 15m candle of lag is tolerated; two are stale.
+    now = 30 * INTERVAL_15M_MS
+    expected_open = 29 * INTERVAL_15M_MS
+    assert not candle_is_stale(Candle(expected_open, 1, 2, 0, 1), INTERVAL_15M_MS, now)
+    assert not candle_is_stale(Candle(expected_open-INTERVAL_15M_MS, 1, 2, 0, 1), INTERVAL_15M_MS, now)
+    assert candle_is_stale(Candle(expected_open-2*INTERVAL_15M_MS, 1, 2, 0, 1), INTERVAL_15M_MS, now)
+
+    ratings_buy = {"ratings":{"5m":"BULLISH","15m":"BULLISH","1h":"BULLISH","4h":"BULLISH","1d":"BEARISH"}}
+    ratings_sell = {"ratings":{"5m":"BEARISH","15m":"BEARISH","1h":"BEARISH","4h":"BEARISH","1d":"BULLISH"}}
+    assert unanimous_rating_direction(ratings_buy) == "BUY"
+    assert unanimous_rating_direction(ratings_sell) == "SELL"
+    assert unanimous_rating_direction({"ratings":{"5m":"BULLISH","15m":"BULLISH","1h":"BEARISH","4h":"BULLISH"}}) is None
+    assert unanimous_rating_direction({"ratings":{"5m":"BULLISH","15m":"BULLISH","1h":"NEUTRAL","4h":"BULLISH"}}) is None
+
+    # BTC 1h MACD and global Technical Ratings must agree; BTC 15m MACD is ignored globally.
+    assert unanimous_btc_macd_direction({"macd_5m_direction":"SELL","macd_15m_direction":"SELL","macd_1h_direction":"BUY"}) == unanimous_rating_direction(ratings_buy)
+    assert unanimous_btc_macd_direction({"macd_5m_direction":"BUY","macd_15m_direction":"SELL","macd_1h_direction":"SELL"}) != unanimous_rating_direction(ratings_buy)
+
+    one_hour = [Candle(i * INTERVAL_15M_MS, 100+i, 102+i, 99+i, 100+i) for i in range(5)]
+    assert abs(change_1h(one_hour) - 4.0) < 1e-9
+
+    report = build_report("PF_XBTUSD", {
+        "direction":None, "last_sqzmom_15m_color":"DARK_RED",
+        "macd_5m_direction":"BUY", "macd_15m_direction":"BUY", "macd_1h_direction":"SELL"
+    }, None, [])
+    assert "Scanner 7.91" in report
+    assert "SQZMOM 15m latest histogram color: DARK_RED" in report
+    assert "BTC MACD (5m/15m display-only; 1h global gate): BUY/BUY/SELL" in report
+    assert "Scanner 7.91" in stale_data_report(["PF_XBTUSD"])
+
+    rows = [
+        {"symbol":"A", "direction":"BUY"},
+        {"symbol":"B", "direction":"SELL"},
+    ]
+    assert [x["symbol"] for x in filter_signals_by_direction(rows, "BUY")] == ["A"]
+    assert filter_signals_by_direction(rows, None) == []
+    assert top_daily_mover_rows({"A":{"change24h":5}, "B":{"change24h":-8}},
+                                ["A","B"], {"A":1.0,"B":-2.0}, "SELL")[0]["symbol"] == "B"
+    assert top_daily_mover_rows({"A":{"change24h":-5}}, ["A"], {}, "BUY") == []
+    print("Scanner 7.91 self-tests: OK")
+
+
+if __name__ == "__main__":
+    if "--self-test" in sys.argv:
+        _self_test()
+    else:
+        try:
+            sys.exit(run())
+        except Exception:
+            LOG.exception("Scanner 7.91 failed")
+            sys.exit(1)
