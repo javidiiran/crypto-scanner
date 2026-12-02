@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Scanner 7.9 - Scanner 7.9 with 30m MACD and 5m/15m/30m BTC rating gates.
+"""Scanner 7.9 - Scanner 7.9 with 30m Impulse MACD and 5m/15m/30m BTC rating gates.
 
 All calculations use CLOSED candles only. BTC follows the same signal path as
 all other symbols. BTC direction (or, without a BTC signal, its latest closed
@@ -34,9 +34,8 @@ SQZ_INTERVAL_MS = 5 * 60 * 1000
 PMO_INTERVAL_MS = 15 * 60 * 1000
 MACD_TIMEFRAME = "30m"
 MACD_INTERVAL_MS = 30 * 60 * 1000
-MACD_FAST = 12
-MACD_SLOW = 26
-MACD_SIGNAL = 9
+IMPULSE_LENGTH = 34
+IMPULSE_SIGNAL_LENGTH = 9
 CANDLE_LIMIT = 500
 WORKERS = max(2, min(20, int(os.getenv("SCAN_WORKERS", "10"))))
 STATE_PATH = Path(os.getenv("STATE_PATH", "state.json"))
@@ -71,7 +70,7 @@ logging.basicConfig(
 LOG = logging.getLogger("scanner7.9")
 
 SESSION = requests.Session()
-SESSION.headers.update({"User-Agent": "Scanner7.9-MACD-30m/1.0", "Accept": "application/json"})
+SESSION.headers.update({"User-Agent": "Scanner7.9-ImpulseMACD-30m/1.0", "Accept": "application/json"})
 
 
 @dataclass(frozen=True)
@@ -544,31 +543,85 @@ def exhaustion_blocks_signal(candles: list[Candle], direction: str) -> bool:
             and float(rsi_series[newer]) > float(rsi_series[older]))
 
 
-def macd_direction(candles: list[Candle]) -> str | None:
-    """Standard MACD(12,26,9) direction from the latest closed candle.
+def smma(values: list[float], length: int) -> list[float | None]:
+    """LazyBear SMMA: SMA seed, followed by Wilder smoothing."""
+    out: list[float | None] = [None] * len(values)
+    if len(values) < length:
+        return out
+    current = sum(values[:length]) / length
+    out[length - 1] = current
+    for i in range(length, len(values)):
+        current = (current * (length - 1) + values[i]) / length
+        out[i] = current
+    return out
 
-    BUY when MACD line is above its signal line; SELL when below.
+
+def zlema(values: list[float], length: int) -> list[float | None]:
+    """LazyBear's zero-lag EMA: EMA1 + (EMA1 - EMA2)."""
+    ema1 = ema(values, length)
+    valid_ema1 = [float(v) for v in ema1 if v is not None]
+    ema2 = ema(valid_ema1, length)
+    out: list[float | None] = [None] * len(values)
+    for i, first in enumerate(ema1):
+        if first is not None and i < len(ema2) and ema2[i] is not None:
+            out[i] = float(first) + (float(first) - float(ema2[i]))
+    return out
+
+
+def impulse_macd_lines(candles: list[Candle]) -> tuple[list[float], list[float | None]]:
+    """Official LazyBear Impulse MACD [LazyBear] MD and signal series.
+
+    MD = ZLEMA(HLC3, length) - SMMA channel when outside the channel,
+         otherwise zero. Signal = SMA(MD, signal_length).
     """
-    if len(candles) < MACD_SLOW + MACD_SIGNAL:
-        return None
-    closes = [c.close for c in candles]
-    fast = ema(closes, MACD_FAST)
-    slow = ema(closes, MACD_SLOW)
-    macd_line: list[float] = []
-    for f, sl in zip(fast, slow):
-        if f is None or sl is None:
+    if not candles:
+        return [], []
+    highs = [c.high for c in candles]
+    lows = [c.low for c in candles]
+    src = [(c.high + c.low + c.close) / 3.0 for c in candles]
+    hi = smma(highs, IMPULSE_LENGTH)
+    lo = smma(lows, IMPULSE_LENGTH)
+    mi = zlema(src, IMPULSE_LENGTH)
+    md: list[float | None] = [None] * len(candles)
+    for i, (m, upper, lower) in enumerate(zip(mi, hi, lo)):
+        if m is None or upper is None or lower is None:
             continue
-        macd_line.append(float(f) - float(sl))
-    if len(macd_line) < MACD_SIGNAL:
+        md[i] = m - upper if m > upper else m - lower if m < lower else 0.0
+    signal = sma(md, IMPULSE_SIGNAL_LENGTH)
+    return [float(v) if v is not None else 0.0 for v in md], signal
+
+
+def impulse_cross_direction(md_now: float, md_prev: float,
+                            sig_now: float, sig_prev: float,
+                            price_scale: float) -> str | None:
+    """Directional line cross; equality/touch, zero, and frozen states are neutral."""
+    scale = max(abs(price_scale), 1.0)
+    zero_eps = scale * 1e-12
+    cross_eps = scale * 1e-10
+    if abs(md_now) <= zero_eps or abs(sig_now) <= zero_eps:
         return None
-    signal_line = ema(macd_line, MACD_SIGNAL)
-    if not signal_line or signal_line[-1] is None:
+    if abs(md_now - md_prev) <= cross_eps and abs(sig_now - sig_prev) <= cross_eps:
         return None
-    if macd_line[-1] > float(signal_line[-1]):
+    previous_gap = md_prev - sig_prev
+    current_gap = md_now - sig_now
+    if previous_gap <= cross_eps and current_gap > cross_eps:
         return "BUY"
-    if macd_line[-1] < float(signal_line[-1]):
+    if previous_gap >= -cross_eps and current_gap < -cross_eps:
         return "SELL"
     return None
+
+
+def impulse_macd_direction(candles: list[Candle]) -> str | None:
+    """Confirm only a fresh directional MD/signal crossover on the last closed bar."""
+    minimum = IMPULSE_LENGTH + IMPULSE_SIGNAL_LENGTH + 2
+    if len(candles) < minimum:
+        return None
+    md, signal = impulse_macd_lines(candles)
+    if len(md) < 2 or len(signal) < 2 or signal[-1] is None or signal[-2] is None:
+        return None
+    return impulse_cross_direction(
+        md[-1], md[-2], float(signal[-1]), float(signal[-2]), candles[-1].close
+    )
 
 
 def analyze_candles(sqz_candles: list[Candle], pmo_candles: list[Candle],
@@ -583,7 +636,7 @@ def analyze_candles(sqz_candles: list[Candle], pmo_candles: list[Candle],
     if candle_is_stale(pmo_candles[-1], PMO_INTERVAL_MS):
         return {"reason": "stale_candles", "timeframe": PMO_TIMEFRAME,
                 "candle_time": pmo_candles[-1].time}
-    if not macd_30m_candles or len(macd_30m_candles) < MACD_SLOW + MACD_SIGNAL:
+    if not macd_30m_candles or len(macd_30m_candles) < IMPULSE_LENGTH + IMPULSE_SIGNAL_LENGTH + 2:
         return {"reason": "insufficient_history", "timeframe": MACD_TIMEFRAME,
                 "macd_30m_count": len(macd_30m_candles or [])}
     if candle_is_stale(macd_30m_candles[-1], MACD_INTERVAL_MS):
@@ -603,8 +656,8 @@ def analyze_candles(sqz_candles: list[Candle], pmo_candles: list[Candle],
         sqz_direction if sqz_direction == pmo_direction and adx_confirmed else None
     )
 
-    # Final signal filter: only the latest CLOSED 30m MACD must agree.
-    macd_30m_direction = macd_direction(macd_30m_candles)
+    # Final signal filter: only a fresh CLOSED 30m Impulse MACD crossover may agree.
+    macd_30m_direction = impulse_macd_direction(macd_30m_candles)
     macd_confirmed = (
         confirmed_direction is not None
         and macd_30m_direction == confirmed_direction
@@ -759,7 +812,7 @@ def top_mover_report_lines(movers: list[dict[str, Any]], direction: str | None) 
     lines = ["", f"TOP 10 KRAKEN FUTURES | {direction} BIAS"]
     if movers:
         for row in movers:
-            icon = "🟢" if direction == "BUY" else "🔴"
+            icon = "馃煝" if direction == "BUY" else "馃敶"
             lines.append(f"{icon} {row['symbol']} | 24h: {fmt_pct(row['change24h'])} | 1h: {fmt_pct(row['change1h'])}")
     else:
         lines.append("No eligible daily movers with available price data.")
@@ -804,7 +857,7 @@ def fmt_pct(value: float | None) -> str:
 
 def signal_line(item: dict[str, Any], prefix: str = "") -> str:
     direction = item["direction"]
-    icon = "🟢" if direction == "BUY" else "🔴"
+    icon = "馃煝" if direction == "BUY" else "馃敶"
     adx = item.get("adx_5m")
     adx_text = "N/A" if adx is None else f"{float(adx):.2f}"
     return (f"{prefix}{icon} {item['symbol']} | {direction} | ADX: {adx_text} | "
@@ -847,7 +900,7 @@ def sort_signals(items: list[dict[str, Any]], priority_direction: str) -> list[d
 def build_report(btc_symbol: str, btc_data: dict[str, Any], btc_ticker: dict | None,
                  alt_items: list[dict[str, Any]], indicators: dict[str, Any] | None = None,
                  movers: list[dict[str, Any]] | None = None, mover_direction: str | None = None) -> str:
-    lines = ["Scanner 7.9 | Kraken Futures | SQZMOM 5m + Pure Momentum 15m + MACD 30m"]
+    lines = ["Scanner 7.9 | Kraken Futures | SQZMOM 5m + Pure Momentum 15m + Impulse MACD 30m"]
     btc_direction = btc_data.get("direction")
     if btc_direction in ("BUY", "SELL"):
         btc_item = {
@@ -870,7 +923,7 @@ def build_report(btc_symbol: str, btc_data: dict[str, Any], btc_ticker: dict | N
         )
 
     # Show the global BTC MACD gate regardless of whether BTC itself has a signal.
-    lines.append(f"BTC MACD 30m (global gate): {btc_data.get('macd_30m_direction', 'N/A')}")
+    lines.append(f"BTC Impulse MACD 30m (global gate): {btc_data.get('macd_30m_direction', 'N/A')}")
 
     # BTC Technical Ratings and RSI are displayed after the BTC MACD status.
     if indicators is not None:
@@ -1033,7 +1086,7 @@ def run() -> int:
     if btc_data.get("reason") in {"fetch_or_analysis_error", "insufficient_history"}:
         message = (
             "Scanner 7.9 | DATA UNAVAILABLE - SIGNALS WITHHELD\n"
-            "BTC 5-minute SQZMOM / 15-minute Pure Momentum / 30-minute MACD data could not be verified. "
+            "BTC 5-minute SQZMOM / 15-minute Pure Momentum / 30-minute Impulse MACD data could not be verified. "
             "No BUY or SELL signals are being reported."
         )
         send_telegram(message)
@@ -1097,9 +1150,9 @@ def run() -> int:
         })
 
     # REPORTING-ONLY GATE:
-    # GLOBAL REPORT GATE: BTC 30m MACD and BTC Technical Ratings on 5m/15m/30m
+    # GLOBAL REPORT GATE: BTC 30m Impulse MACD and BTC Technical Ratings on 5m/15m/30m
     # must independently agree on the same direction. Each symbol also passed
-    # its own 30m MACD confirmation inside analyze_candles().
+    # its own 30m Impulse MACD confirmation inside analyze_candles().
     rating_direction = unanimous_rating_direction(btc_reporting_indicators)
     btc_macd_direction = btc_data.get("macd_30m_direction")
     report_direction = (
@@ -1162,7 +1215,7 @@ def run() -> int:
             LOG.warning("Signal report was not delivered; no new cooldown was started")
     else:
         LOG.info(
-            "No report sent (btc_macd_30m=%s; btc_rating_5m15m30m=%s; cooling_symbols=%d; "
+            "No report sent (btc_impulse_macd_30m=%s; btc_rating_5m15m30m=%s; cooling_symbols=%d; "
             "btc_signal=%s; aligned_alt_signals_after_cooldown=%d; errors=%d)",
             btc_macd_direction, rating_direction, len(cooldowns), btc_has_signal,
             len(eligible_alt_signals), errors,
@@ -1218,12 +1271,19 @@ def _self_test() -> None:
     assert ("SELL" if "RED" == "RED" else "BUY") == "SELL"
     assert pure_momentum_colors([]) == []
 
-    # Standard MACD direction: rising/falling closed candles must agree.
-    macd_rising = [Candle(i * MACD_INTERVAL_MS, 100 + i, 101 + i, 99 + i, 100 + i) for i in range(160)]
-    macd_falling = [Candle(i * MACD_INTERVAL_MS, 260 - i, 261 - i, 259 - i, 260 - i) for i in range(160)]
-    assert macd_direction(macd_rising) == "BUY"
-    assert macd_direction(macd_falling) == "SELL"
-    assert macd_direction(macd_rising[:20]) is None
+    # Impulse MACD: only a fresh directional crossover is valid.
+    test_flat = [Candle(i * MACD_INTERVAL_MS, 100, 102, 98, 100) for i in range(80)]
+    md_flat, sig_flat = impulse_macd_lines(test_flat)
+    assert len(md_flat) == len(test_flat) and len(sig_flat) == len(test_flat)
+    assert impulse_macd_direction(test_flat) is None  # flat market is neutral
+    assert impulse_macd_direction(test_flat[:20]) is None  # insufficient history
+    # Equality on the prior bar followed by directional separation is a cross.
+    assert impulse_cross_direction(2.0, 1.0, 1.0, 1.0, 100.0) == "BUY"
+    assert impulse_cross_direction(0.5, 2.0, 1.0, 1.0, 100.0) == "SELL"
+    # Touch/equality at the latest bar, zero lines, and frozen lines are neutral.
+    assert impulse_cross_direction(1.0, 1.0, 1.0, 1.0, 100.0) is None
+    assert impulse_cross_direction(1.0, 0.0, 0.0, 0.5, 100.0) is None
+    assert impulse_cross_direction(1.0, 1.0, 0.5, 0.5, 100.0) is None
 
     rising = [Candle(i * PMO_INTERVAL_MS, 100 + i, 101 + i, 99 + i, 100.5 + i) for i in range(160)]
     falling = [Candle(i * PMO_INTERVAL_MS, 260 - i, 261 - i, 259 - i, 260.5 - i) for i in range(160)]
@@ -1300,7 +1360,7 @@ def _self_test() -> None:
     }, None, [])
     assert "SQZMOM 15m latest histogram color: DARK_RED" in report
     assert "Pure Momentum 15m last two colors: RED -> GREEN" in report
-    assert "BTC MACD 30m (global gate): N/A" in report
+    assert "BTC Impulse MACD 30m (global gate): N/A" in report
     assert "COLOR CHANGE: RED -> GREEN" in report
     indicator_test = build_report("PF_XBTUSD", {"direction": None, "last_sqzmom_15m_color": "RED", "last_two_pmo_colors": ["RED"], "last_pmo_color": "RED"}, None, [],
                                   indicators={"rsi_1h": 55.5, "ratings": {"5m": "BULLISH", "15m": "NEUTRAL", "30m": "BEARISH"}},
