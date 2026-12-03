@@ -1,5 +1,6 @@
+
 #!/usr/bin/env python3
-"""Continuous execution wrapper for the unchanged Scanner 7.8 engine."""
+"""Continuous execution wrapper for the unchanged Scanner 7.95 engine."""
 from __future__ import annotations
 
 import logging
@@ -22,7 +23,7 @@ logging.basicConfig(
     format="%(asctime)s %(levelname)s %(message)s",
     datefmt="%Y-%m-%d %H:%M:%S UTC",
 )
-LOG = logging.getLogger("scanner78-continuous-runner")
+LOG = logging.getLogger("scanner795-continuous-runner")
 
 
 def run_session() -> int:
@@ -48,16 +49,16 @@ def run_session() -> int:
             cycle_started = time.monotonic()
             elapsed = cycle_started - started_at
             LOG.info(
-                "Starting Scanner 7.8 cycle %d (session elapsed %.1f min; target start interval %ds)",
+                "Starting Scanner 7.95 cycle %d (session elapsed %.1f min; target start interval %ds)",
                 cycle, elapsed / 60.0, SCAN_INTERVAL_SECONDS,
             )
             try:
                 child = subprocess.Popen([sys.executable, "-u", str(SCANNER_PATH)])
                 return_code = child.wait()
                 if return_code == 0:
-                    LOG.info("Scanner 7.8 cycle %d completed successfully", cycle)
+                    LOG.info("Scanner 7.95 cycle %d completed successfully", cycle)
                 else:
-                    LOG.error("Scanner 7.8 cycle %d exited with code %d; continuing", cycle, return_code)
+                    LOG.error("Scanner 7.95 cycle %d exited with code %d; continuing", cycle, return_code)
             except KeyboardInterrupt:
                 LOG.info("Stop requested by keyboard; ending continuous session")
                 if child is not None and child.poll() is None:
@@ -69,7 +70,7 @@ def run_session() -> int:
                         child.wait()
                 return 130
             except Exception:
-                LOG.exception("Scanner 7.8 cycle %d could not be completed; continuing", cycle)
+                LOG.exception("Scanner 7.95 cycle %d could not be completed; continuing", cycle)
             finally:
                 child = None
 
@@ -99,6 +100,6 @@ if __name__ == "__main__":
         assert SCAN_INTERVAL_SECONDS == 120
         assert SESSION_MINUTES == 350
         assert SCANNER_PATH.name == "scanner.py"
-        print("Scanner 7.8 Continuous Runner self-tests: OK")
+        print("Scanner 7.95 Continuous Runner self-tests: OK")
         raise SystemExit(0)
     raise SystemExit(run_session())
