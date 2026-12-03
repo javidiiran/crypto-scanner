@@ -49,9 +49,6 @@ WORKERS = max(2, min(20, int(os.getenv("SCAN_WORKERS", "10"))))
 STATE_PATH = Path(os.getenv("STATE_PATH", "state.json"))
 # New key isolates this version from earlier FVG-based Scanner 7 state.
 STATE_KEY = "scanner795_independent_pending_baskets_v1"
-TV_SCAN_URL = "https://scanner.tradingview.com/crypto/scan"
-TV_SYMBOL_SEARCH_URL = "https://symbol-search.tradingview.com/symbol_search/v3/"
-TV_INTERVAL_COLUMNS = {"5m": "5", "15m": "15", "30m": "30", "1h": "60", "4h": "240", "1d": "1D"}
 
 # LazyBear SQZMOM source inputs. Histogram val uses KC length 20; the other
 # inputs are retained here to document the exact source defaults.
@@ -640,8 +637,8 @@ def build_report(report_number: int, btc_symbol: str, btc_data: dict[str, Any],
                   f"BTC: {btc_symbol} | {btc_status} | SQZMOM 15m latest histogram color: {btc_data.get('sqz15_color','N/A')}",
                   f"BTC Impulse MACD 30m: {btc_direction}",
                   f"RSI 1h: {btc_rsi:.2f}" if btc_rsi is not None else "RSI 1h: N/A"])
-    lines.append("BTC Technical Ratings (All) — 5m/15m/30m/1h/4h/1D: " + "/".join(
-        str((btc_ratings or {}).get(tf) or "N/A") for tf in ("5m", "15m", "30m", "1h", "4h", "1d")))
+    lines.append("BTC Technical Ratings (All) — 5m/15m/30m: " + "/".join(
+        str((btc_ratings or {}).get(tf) or "N/A") for tf in ("5m", "15m", "30m")))
     if btc_rsi is not None and btc_rsi > 70:
         lines.append("🔴 𝗡𝗢 𝗕𝗨𝗬 — BTC RSI 1h is above 70 (informational warning)")
     elif btc_rsi is not None and btc_rsi < 30:
@@ -659,8 +656,8 @@ def build_report(report_number: int, btc_symbol: str, btc_data: dict[str, Any],
                      f"RSI 1h: {fmt_num(item.get('rsi_1h'))} | "
                      f"24h: {fmt_pct(item.get('change24h'))} | 1h: {fmt_pct(item.get('change1h'))}")
         ratings = item.get("ratings", {})
-        lines.append("   Technical Ratings (All) — 5m/15m/30m/1h/4h/1D: " + "/".join(
-            str(ratings.get(tf) or "N/A") for tf in ("5m", "15m", "30m", "1h", "4h", "1d")))
+        lines.append("   Technical Ratings (All) — 5m/15m/30m: " + "/".join(
+            str(ratings.get(tf) or "N/A") for tf in ("5m", "15m", "30m")))
     lines.extend(["", "BTC charts are attached first; each final signal then has its own 30m chart + Impulse MACD."])
     return "\n".join(lines)
 
@@ -1156,203 +1153,263 @@ def _filter_signals_by_cooldown(
 
 
 
-def _tv_ticker_for_future(symbol: str) -> str | None:
-    """Return Kraken Futures' native TradingView ticker as the first lookup candidate."""
-    value = str(symbol).upper().strip()
-    if not value or not all(ch.isalnum() or ch == "_" for ch in value):
-        return None
-    return f"KRAKENFT:{value}"
+# ---------------------------------------------------------------------------
+# Native Technical Ratings — calculated only from closed Kraken Futures candles.
+# Calculation follows TradingView's published TechnicalRating v3 indicator set
+# (MPL-2.0 source credit: © TradingView; see its public TechnicalRating library).
+# No TradingView API, ticker resolution, or symbol search is used.
+# ---------------------------------------------------------------------------
+
+def _wma(values: list[float], length: int) -> list[float | None]:
+    out: list[float | None] = [None] * len(values)
+    denom = length * (length + 1) / 2
+    for i in range(length - 1, len(values)):
+        window = values[i-length+1:i+1]
+        out[i] = sum(v * (j + 1) for j, v in enumerate(window)) / denom
+    return out
 
 
-_TV_SYMBOL_CACHE: dict[str, str] = {}
-_TV_EXCHANGE_PREFERENCE = {
-    "KRAKEN": 0, "COINBASE": 1, "BINANCE": 2, "OKX": 3,
-    "BYBIT": 4, "BITSTAMP": 5, "CRYPTO": 6,
-}
+def _rolling_mean_deviation(values: list[float], length: int) -> list[float | None]:
+    out: list[float | None] = [None] * len(values)
+    for i in range(length - 1, len(values)):
+        window = values[i-length+1:i+1]
+        mean = sum(window) / length
+        out[i] = sum(abs(v - mean) for v in window) / length
+    return out
 
 
-def _tv_search_queries(symbol: str, instrument: dict[str, Any] | None = None) -> list[str]:
-    """Build asset-name queries from Kraken metadata before falling back to contract text."""
-    queries: list[str] = []
-    metadata = instrument or {}
-    for key in ("underlying", "underlyingAsset", "base", "baseCurrency", "pair", "name", "contractName"):
-        value = metadata.get(key)
-        if isinstance(value, str):
-            value = value.strip()
-            if value and value.upper() not in {str(symbol).upper(), "USD", "USDT", "EUR"}:
-                queries.append(value.replace("/", " ").replace("-", " "))
-    value = str(symbol).upper().strip()
-    for prefix in ("PF_", "PI_", "FI_", "FF_"):
-        if value.startswith(prefix):
-            value = value[len(prefix):]
-            break
-    # Remove dated futures suffixes such as _261204.
-    import re
-    value = re.sub(r"_\d{6}$", "", value)
-    for quote in ("USDT", "USD", "EUR", "GBP", "USDC"):
-        if value.endswith(quote) and len(value) > len(quote):
-            value = value[:-len(quote)]
-            break
-    aliases = {"XBT": "Bitcoin", "BTC": "Bitcoin", "ETH": "Ethereum", "SOL": "Solana",
-               "XRP": "XRP", "DOGE": "Dogecoin", "ADA": "Cardano", "NVDAX": "NVIDIA",
-               "TSLAX": "Tesla", "AAPLX": "Apple", "AMZNX": "Amazon", "GOOGLX": "Alphabet"}
-    queries.append(aliases.get(value, value))
-    queries.append(value)
-    unique: list[str] = []
-    seen: set[str] = set()
-    for query in queries:
-        q = " ".join(str(query).split())
-        if q and q.lower() not in seen:
-            seen.add(q.lower())
-            unique.append(q)
-    return unique
+def _rolling_midpoint(candles: list[Candle], length: int) -> list[float | None]:
+    highs = rolling_extreme([c.high for c in candles], length, True)
+    lows = rolling_extreme([c.low for c in candles], length, False)
+    return [((float(h) + float(l)) / 2.0) if h is not None and l is not None else None
+            for h, l in zip(highs, lows)]
 
 
-def _tv_symbol_search(query: str) -> list[str]:
-    """Resolve a human asset name to TradingView EXCHANGE:TICKER candidates."""
-    try:
-        response = SESSION.get(
-            TV_SYMBOL_SEARCH_URL,
-            params={"text": query, "hl": "1", "lang": "en", "search_type": "undefined", "domain": "production"},
-            headers={"Origin": "https://www.tradingview.com", "Referer": "https://www.tradingview.com/"},
-            timeout=20,
-        )
-        response.raise_for_status()
-        payload = response.json()
-        rows = payload if isinstance(payload, list) else payload.get("symbols", payload.get("data", [])) if isinstance(payload, dict) else []
-        ranked: list[tuple[tuple[int, int, int], str]] = []
-        for row in rows if isinstance(rows, list) else []:
-            if not isinstance(row, dict):
-                continue
-            ticker = row.get("ticker") or row.get("full_name")
-            if not ticker:
-                exchange = row.get("exchange") or row.get("prefix")
-                name = row.get("symbol") or row.get("short_name")
-                ticker = f"{exchange}:{name}" if exchange and name else None
-            if not isinstance(ticker, str) or ":" not in ticker:
-                continue
-            exchange, code = ticker.split(":", 1)
-            kind = str(row.get("type", "")).lower()
-            # Search can return equities/crypto/futures; retain genuine listed instruments.
-            type_rank = 0 if kind in ("crypto", "stock", "futures", "index") else 1
-            quote_rank = 0 if code.upper().endswith(("USDT", "USD", "USDC")) else 1
-            exchange_rank = _TV_EXCHANGE_PREFERENCE.get(exchange.upper(), 20)
-            ranked.append(((type_rank, quote_rank, exchange_rank), ticker))
-        ranked.sort(key=lambda item: item[0])
-        return list(dict.fromkeys(ticker for _, ticker in ranked))[:12]
-    except Exception as exc:
-        LOG.warning("TradingView symbol search failed for %r: %s", query, exc)
-        return []
+def _stoch_series(candles: list[Candle], length: int = 14) -> list[float | None]:
+    out: list[float | None] = [None] * len(candles)
+    for i in range(length - 1, len(candles)):
+        highest = max(c.high for c in candles[i-length+1:i+1])
+        lowest = min(c.low for c in candles[i-length+1:i+1])
+        span = highest - lowest
+        out[i] = 50.0 if span == 0 else 100.0 * (candles[i].close - lowest) / span
+    return out
 
 
-def _tv_market_for_ticker(ticker: str) -> str:
-    exchange = str(ticker).split(":", 1)[0].upper() if ":" in str(ticker) else ""
-    crypto_exchanges = {"KRAKENFT", "KRAKEN", "BINANCE", "COINBASE", "OKX", "BYBIT",
-                        "BITSTAMP", "BITFINEX", "KUCOIN", "GATEIO", "CRYPTO", "GEMINI",
-                        "MEXC", "HTX", "BITGET", "DERIBIT"}
-    return "crypto" if exchange in crypto_exchanges else "america"
+def _stoch_rsi_series(closes: list[float], rsi_length: int = 14,
+                      stoch_length: int = 14) -> list[float | None]:
+    rsis = rsi_values(closes, rsi_length)
+    out: list[float | None] = [None] * len(closes)
+    for i in range(len(closes)):
+        if i < stoch_length - 1:
+            continue
+        window = rsis[i-stoch_length+1:i+1]
+        if any(v is None for v in window):
+            continue
+        low, high = min(float(v) for v in window), max(float(v) for v in window)
+        out[i] = 50.0 if high == low else 100.0 * (float(rsis[i]) - low) / (high - low)
+    return out
 
 
-def _scan_tv_ratings(tickers: list[str]) -> dict[str, dict[str, str]]:
-    """Fetch Technical Ratings All from the correct TradingView market scanner."""
-    found: dict[str, dict[str, str]] = {}
-    columns = [f"Recommend.All|{suffix}" for suffix in TV_INTERVAL_COLUMNS.values()]
-    by_market: dict[str, list[str]] = {}
-    for ticker in dict.fromkeys(tickers):
-        by_market.setdefault(_tv_market_for_ticker(ticker), []).append(ticker)
-    for market, unique in by_market.items():
-        scan_url = f"https://scanner.tradingview.com/{market}/scan"
-        for offset in range(0, len(unique), 80):
-            batch = unique[offset:offset + 80]
-            try:
-                response = SESSION.post(
-                    scan_url,
-                    json={"symbols": {"tickers": batch, "query": {"types": []}}, "columns": columns},
-                    timeout=30,
-                )
-                response.raise_for_status()
-                payload = response.json()
-                rows = payload.get("data", []) if isinstance(payload, dict) else []
-                for row in rows:
-                    ticker = row.get("s")
-                    values = row.get("d", [])
-                    if not ticker or not isinstance(values, list):
-                        continue
-                    ratings: dict[str, str] = {}
-                    for index, timeframe in enumerate(TV_INTERVAL_COLUMNS):
-                        value = values[index] if index < len(values) else None
-                        if isinstance(value, (int, float)) and math.isfinite(float(value)):
-                            score = float(value)
-                            ratings[timeframe] = "BUY" if score > 0.1 else "SELL" if score < -0.1 else "NEUTRAL"
-                    if ratings:
-                        found[str(ticker)] = ratings
-            except Exception as exc:
-                LOG.warning("Technical Ratings batch unavailable for %d %s TradingView tickers: %s", len(batch), market, exc)
-    return found
+def _dmi_series(candles: list[Candle], length: int = 14) -> tuple[list[float | None], list[float | None]]:
+    n = len(candles)
+    plus = [0.0] * n
+    minus = [0.0] * n
+    tr = [0.0] * n
+    for i in range(1, n):
+        up = candles[i].high - candles[i-1].high
+        down = candles[i-1].low - candles[i].low
+        plus[i] = up if up > down and up > 0 else 0.0
+        minus[i] = down if down > up and down > 0 else 0.0
+        tr[i] = max(candles[i].high-candles[i].low,
+                    abs(candles[i].high-candles[i-1].close),
+                    abs(candles[i].low-candles[i-1].close))
+    psm: list[float | None] = [None] * n
+    msm: list[float | None] = [None] * n
+    tsm: list[float | None] = [None] * n
+    if n > length:
+        psm[length] = sum(plus[1:length+1])
+        msm[length] = sum(minus[1:length+1])
+        tsm[length] = sum(tr[1:length+1])
+        for i in range(length+1, n):
+            psm[i] = float(psm[i-1]) - float(psm[i-1])/length + plus[i]
+            msm[i] = float(msm[i-1]) - float(msm[i-1])/length + minus[i]
+            tsm[i] = float(tsm[i-1]) - float(tsm[i-1])/length + tr[i]
+    pdi: list[float | None] = [None] * n
+    mdi: list[float | None] = [None] * n
+    for i in range(n):
+        if tsm[i] is not None and float(tsm[i]) > 0:
+            pdi[i] = 100.0 * float(psm[i]) / float(tsm[i])
+            mdi[i] = 100.0 * float(msm[i]) / float(tsm[i])
+    return pdi, mdi
 
 
-def fetch_technical_ratings(
-    symbols: list[str],
-    instruments: dict[str, dict[str, Any]] | None = None,
-    symbol_cache: dict[str, str] | None = None,
-) -> dict[str, dict[str, str]]:
-    """Resolve Kraken contracts to TradingView listings, then fetch real multi-TF ratings."""
-    instrument_map = instruments or {}
-    cache = symbol_cache if symbol_cache is not None else _TV_SYMBOL_CACHE
-    normalized = list(dict.fromkeys(str(symbol).upper() for symbol in symbols))
-    result: dict[str, dict[str, str]] = {symbol: {} for symbol in normalized}
-    direct = {symbol: _tv_ticker_for_future(symbol) for symbol in normalized}
-    direct_tickers = [ticker for ticker in direct.values() if ticker]
-    direct_rows = _scan_tv_ratings(direct_tickers)
-    resolved: dict[str, str] = {}
-    unresolved: list[str] = []
-    for symbol in normalized:
-        native = direct.get(symbol)
-        if native and native in direct_rows:
-            resolved[symbol] = native
-            result[symbol] = direct_rows[native]
-            cache[symbol] = native
-        else:
-            cached = cache.get(symbol)
-            if cached and cached in direct_rows:
-                resolved[symbol] = cached
-                result[symbol] = direct_rows[cached]
-            else:
-                unresolved.append(symbol)
+def _rating_status(score: float | None) -> str:
+    if score is None or not math.isfinite(score):
+        return "N/A"
+    return "BUY" if score > 0.1 else "SELL" if score < -0.1 else "NEUTRAL"
 
-    # Only missing native rows trigger name-based discovery; no arbitrary spot fallback.
-    discovered: dict[str, str] = {}
-    for symbol in unresolved:
-        candidates: list[str] = []
-        cached = cache.get(symbol)
-        if cached and cached != direct.get(symbol):
-            candidates.append(cached)
-        for query in _tv_search_queries(symbol, instrument_map.get(symbol)):
-            candidates.extend(_tv_symbol_search(query))
-        candidates = list(dict.fromkeys(candidates))
-        if candidates:
-            discovered[symbol] = candidates[0]
 
-    discovered_rows = _scan_tv_ratings(list(discovered.values())) if discovered else {}
-    for symbol, ticker in discovered.items():
-        ratings = discovered_rows.get(ticker)
-        if ratings:
-            result[symbol] = ratings
-            cache[symbol] = ticker
-            resolved[symbol] = ticker
-            LOG.info("TradingView symbol resolved: %s -> %s", symbol, ticker)
-        else:
-            LOG.warning("No usable TradingView Technical Ratings for %s (searched %s)", symbol, ticker)
-    missing = [symbol for symbol in normalized if not result.get(symbol)]
-    if missing:
-        LOG.warning("Technical Ratings unavailable after symbol discovery for Kraken Futures symbols: %s", ", ".join(missing[:12]))
+def calculate_technical_rating(candles: list[Candle]) -> str:
+    """Return TradingView-style Overall Technical Rating from closed OHLCV bars."""
+    if len(candles) < 260:
+        return "N/A"
+    close = [c.close for c in candles]
+    high = [c.high for c in candles]
+    low = [c.low for c in candles]
+    volume = [max(0.0, c.volume) for c in candles]
+    price = close[-1]
+    ma_ratings: list[float] = []
+    other_ratings: list[float] = []
+
+    def add_rating(target: list[float], value: float | None) -> None:
+        if value is not None and math.isfinite(float(value)):
+            target.append(float(value))
+
+    # 15 Moving Average ratings: SMA/EMA 10,20,30,50,100,200 + HMA9 + VWMA20 + Ichimoku.
+    for length in (10, 20, 30, 50, 100, 200):
+        series = sma(close, length)
+        add_rating(ma_ratings, math.copysign(1.0, price-float(series[-1])) if series[-1] is not None and price != float(series[-1]) else 0.0 if series[-1] is not None else None)
+    for length in (10, 20, 30, 50, 100, 200):
+        series = ema(close, length)
+        add_rating(ma_ratings, math.copysign(1.0, price-float(series[-1])) if series[-1] is not None and price != float(series[-1]) else 0.0 if series[-1] is not None else None)
+    wma_half = _wma(close, 4)
+    wma_full = _wma(close, 9)
+    hma_source = [2.0*float(a)-float(b) if a is not None and b is not None else 0.0
+                  for a,b in zip(wma_half,wma_full)]
+    hma = _wma(hma_source, 3)
+    add_rating(ma_ratings, math.copysign(1.0, price-float(hma[-1])) if hma[-1] is not None and price != float(hma[-1]) else 0.0 if hma[-1] is not None else None)
+    vwma: list[float | None] = [None] * len(close)
+    for i in range(19, len(close)):
+        vol_sum = sum(volume[i-19:i+1])
+        if vol_sum > 0:
+            vwma[i] = sum(close[j]*volume[j] for j in range(i-19,i+1))/vol_sum
+    add_rating(ma_ratings, math.copysign(1.0, price-float(vwma[-1])) if vwma[-1] is not None and price != float(vwma[-1]) else 0.0 if vwma[-1] is not None else None)
+
+    conversion = _rolling_midpoint(candles, 9)
+    base = _rolling_midpoint(candles, 26)
+    span_b = _rolling_midpoint(candles, 52)
+    span_a: list[float | None] = [None] * len(close)
+    for i in range(len(close)):
+        if conversion[i] is not None and base[i] is not None:
+            span_a[i] = (float(conversion[i])+float(base[i]))/2.0
+    cloud_index = len(close)-1-26
+    if cloud_index >= 0 and all(x[cloud_index] is not None for x in (span_a,span_b)) and all(x[-1] is not None for x in (conversion,base)):
+        lead1, lead2 = float(span_a[cloud_index]), float(span_b[cloud_index])
+        con, bas = float(conversion[-1]), float(base[-1])
+        bull = lead1 > lead2 and bas > lead1 and con > bas and price > con
+        bear = lead1 < lead2 and bas < lead1 and con < bas and price < con
+        add_rating(ma_ratings, 1.0 if bull else -1.0 if bear else 0.0)
+
+    # 11 oscillator ratings, using TradingView TechnicalRating v3 conditions.
+    rsi = rsi_values(close, 14)
+    if len(rsi) > 1 and rsi[-1] is not None and rsi[-2] is not None:
+        add_rating(other_ratings, 1.0 if rsi[-1] < 30 and rsi[-2] < rsi[-1] else -1.0 if rsi[-1] > 70 and rsi[-2] > rsi[-1] else 0.0)
+
+    raw_stoch = _stoch_series(candles,14)
+    k_stoch = sma(raw_stoch,3)
+    d_stoch = sma([float(v) if v is not None else None for v in k_stoch],3)
+    if k_stoch[-1] is not None and d_stoch[-1] is not None:
+        add_rating(other_ratings, 1.0 if k_stoch[-1] < 20 and d_stoch[-1] < 20 and k_stoch[-1] > d_stoch[-1] else -1.0 if k_stoch[-1] > 80 and d_stoch[-1] > 80 and k_stoch[-1] < d_stoch[-1] else 0.0)
+
+    typical = [(h+l+c)/3.0 for h,l,c in zip(high,low,close)]
+    cci_sma = sma(typical,20)
+    cci_dev = _rolling_mean_deviation(typical,20)
+    cci = [((typical[i]-float(cci_sma[i]))/(0.015*float(cci_dev[i])))
+           if cci_sma[i] is not None and cci_dev[i] is not None and cci_dev[i] > 0 else None
+           for i in range(len(close))]
+    if cci[-1] is not None and cci[-2] is not None:
+        add_rating(other_ratings, 1.0 if cci[-1] < -100 and cci[-1] > cci[-2] else -1.0 if cci[-1] > 100 and cci[-1] < cci[-2] else 0.0)
+
+    adx = adx_values(candles,14)
+    pdi, mdi = _dmi_series(candles,14)
+    if adx[-1] is not None and adx[-2] is not None and pdi[-1] is not None and mdi[-1] is not None:
+        add_rating(other_ratings, 1.0 if adx[-1] > 20 and adx[-1] > adx[-2] and pdi[-1] > mdi[-1] else -1.0 if adx[-1] > 20 and adx[-1] > adx[-2] and pdi[-1] < mdi[-1] else 0.0)
+
+    hl2 = [(h+l)/2.0 for h,l in zip(high,low)]
+    ao_fast, ao_slow = sma(hl2,5), sma(hl2,34)
+    ao = [float(a)-float(b) if a is not None and b is not None else None for a,b in zip(ao_fast,ao_slow)]
+    if len(ao)>=3 and all(v is not None for v in ao[-3:]):
+        a0,a1,a2 = float(ao[-1]),float(ao[-2]),float(ao[-3])
+        bull = (a1 <= 0 < a0) or (a0 > 0 and a1 > 0 and a0 > a1 and a2 > a1)
+        bear = (a1 >= 0 > a0) or (a0 < 0 and a1 < 0 and a0 < a1 and a2 < a1)
+        add_rating(other_ratings, 1.0 if bull else -1.0 if bear else 0.0)
+
+    if len(close)>10:
+        momentum_now, momentum_prev = close[-1]-close[-11], close[-2]-close[-12]
+        add_rating(other_ratings, 1.0 if momentum_now > momentum_prev else -1.0 if momentum_now < momentum_prev else 0.0)
+
+    macd_line = [float(a)-float(b) for a,b in zip(ema(close,12),ema(close,26))]
+    macd_signal = ema(macd_line,9)
+    if macd_signal[-1] is not None:
+        add_rating(other_ratings, 1.0 if macd_line[-1] > macd_signal[-1] else -1.0 if macd_line[-1] < macd_signal[-1] else 0.0)
+
+    stoch_rsi_raw = _stoch_rsi_series(close,14,14)
+    k_srsi = sma(stoch_rsi_raw,3)
+    d_srsi = sma([float(v) if v is not None else None for v in k_srsi],3)
+    ema50 = ema(close,50)
+    if k_srsi[-1] is not None and d_srsi[-1] is not None and ema50[-1] is not None:
+        down_trend, up_trend = price < float(ema50[-1]), price > float(ema50[-1])
+        add_rating(other_ratings, 1.0 if down_trend and k_srsi[-1] < 20 and d_srsi[-1] < 20 and k_srsi[-1] > d_srsi[-1] else -1.0 if up_trend and k_srsi[-1] > 80 and d_srsi[-1] > 80 and k_srsi[-1] < d_srsi[-1] else 0.0)
+
+    wr: list[float | None] = [None] * len(close)
+    for i in range(13,len(close)):
+        hh=max(high[i-13:i+1]); ll=min(low[i-13:i+1])
+        wr[i] = -50.0 if hh == ll else -100.0*(hh-close[i])/(hh-ll)
+    if wr[-1] is not None and wr[-2] is not None:
+        add_rating(other_ratings, 1.0 if wr[-1] < -80 and wr[-1] > wr[-2] else -1.0 if wr[-1] > -20 and wr[-1] < wr[-2] else 0.0)
+
+    ema13 = ema(close,13)
+    if ema13[-1] is not None and ema13[-2] is not None and ema50[-1] is not None:
+        bull_power, bear_power = high[-1]-float(ema13[-1]), low[-1]-float(ema13[-1])
+        bull_prev, bear_prev = high[-2]-float(ema13[-2]), low[-2]-float(ema13[-2])
+        up_trend, down_trend = price > float(ema50[-1]), price < float(ema50[-1])
+        add_rating(other_ratings, 1.0 if up_trend and bear_power < 0 and bear_power > bear_prev else -1.0 if down_trend and bull_power > 0 and bull_power < bull_prev else 0.0)
+
+    bp: list[float] = []
+    tr: list[float] = []
+    for i,candle in enumerate(candles):
+        prev_close = candles[i-1].close if i else candle.close
+        bp.append(candle.close-min(candle.low,prev_close))
+        tr.append(max(candle.high,candles[i-1].close if i else candle.close)-min(candle.low,candles[i-1].close if i else candle.close))
+    uo = None
+    if len(close)>=28:
+        def ratio(length: int) -> float:
+            den=sum(tr[-length:])
+            return 0.0 if den == 0 else sum(bp[-length:])/den
+        uo = 100.0*(4.0*ratio(7)+2.0*ratio(14)+ratio(28))/7.0
+    if uo is not None:
+        add_rating(other_ratings, 1.0 if uo > 70 else -1.0 if uo < 30 else 0.0)
+
+    ma_score = sum(ma_ratings)/len(ma_ratings) if ma_ratings else None
+    other_score = sum(other_ratings)/len(other_ratings) if other_ratings else None
+    if ma_score is None and other_score is None:
+        return "N/A"
+    total_score = ((ma_score or 0.0)+(other_score or 0.0))/2.0 if ma_score is not None and other_score is not None else (ma_score if ma_score is not None else other_score)
+    return _rating_status(total_score)
+
+
+def fetch_technical_ratings(symbols: list[str], bundles: dict[str, dict[str, Any]]) -> dict[str, dict[str, str]]:
+    """Calculate Overall Technical Ratings locally from each symbol's closed Kraken candles."""
+    result: dict[str, dict[str, str]] = {}
+    timeframe_keys = {"5m":"c5", "15m":"c15", "30m":"c30"}
+    for raw_symbol in dict.fromkeys(str(s).upper() for s in symbols):
+        bundle = bundles.get(raw_symbol, {})
+        ratings: dict[str, str] = {}
+        for timeframe, key in timeframe_keys.items():
+            candles = bundle.get(key, [])
+            ratings[timeframe] = calculate_technical_rating(candles) if len(candles) >= 260 else "N/A"
+        result[raw_symbol] = ratings
+        if any(value == "N/A" for value in ratings.values()):
+            LOG.warning("Native Technical Ratings incomplete for %s: %s", raw_symbol,
+                        "/".join(ratings.get(tf,"N/A") for tf in ("5m","15m","30m")))
     return result
 
 
 def _ratings_conflict(direction: str, ratings: dict[str, str]) -> list[str]:
-    """Return signal timeframes whose explicit Technical Rating opposes the signal."""
-    opposite = "SELL" if direction == "BUY" else "BUY"
-    return [tf for tf in ("5m", "15m", "30m") if str(ratings.get(tf, "")).upper() == opposite]
+    """Strict alignment gate: all 5m/15m/30m ratings must equal the signal direction."""
+    expected = str(direction).upper()
+    return [tf for tf in ("5m", "15m", "30m")
+            if str(ratings.get(tf, "N/A")).upper() != expected]
 
 
 def fetch_symbol_bundle(symbol: str) -> tuple[str, dict[str, Any]]:
@@ -1594,11 +1651,9 @@ def run() -> int:
     # 5) Technical Ratings gate: reject a signal only when All is explicitly
     #    opposite on 5m, 15m, or 30m. NEUTRAL/N/A are not opposite directions.
     final_signals = _filter_signals_by_cooldown(list(final_candidates.values()), cooldowns)
-    instruments_by_symbol = {str(row.get("symbol", "")).upper(): row for row in instruments}
     ratings = fetch_technical_ratings(
         [btc_symbol] + [item["symbol"] for item in final_signals],
-        instruments=instruments_by_symbol,
-        symbol_cache=scanner_state.setdefault("tv_symbol_cache", {}),
+        bundles=bundles,
     )
     ratings_approved: list[dict[str, Any]] = []
     for item in final_signals:
@@ -1740,15 +1795,12 @@ def _self_test() -> None:
     assert not _rsi_is_fatigued(70.0, "BUY")
     assert _rsi_is_fatigued(29.99, "SELL")
     assert not _rsi_is_fatigued(30.0, "SELL")
-    assert _tv_ticker_for_future("PF_XBTUSD") == "KRAKENFT:PF_XBTUSD"
-    assert _tv_ticker_for_future("FF_ETHUSD_261204") == "KRAKENFT:FF_ETHUSD_261204"
-    assert _tv_search_queries("PF_XBTUSD") == ["Bitcoin", "XBT"]
-    assert _tv_search_queries("PF_NVDAXUSD") == ["NVIDIA", "NVDAX"]
-    assert _ratings_conflict("BUY", {"5m":"BUY", "15m":"NEUTRAL", "30m":"SELL"}) == ["30m"]
-    assert _ratings_conflict("SELL", {"5m":"SELL", "15m":"NEUTRAL", "30m":"BUY"}) == ["30m"]
-    assert _ratings_conflict("BUY", {"5m":"BUY", "15m":"NEUTRAL", "30m":"N/A"}) == []
-    assert _tv_market_for_ticker("BINANCE:BTCUSDT") == "crypto"
-    assert _tv_market_for_ticker("NASDAQ:NVDA") == "america"
+    assert _ratings_conflict("BUY", {"5m":"BUY", "15m":"BUY", "30m":"BUY"}) == []
+    assert _ratings_conflict("BUY", {"5m":"BUY", "15m":"NEUTRAL", "30m":"BUY"}) == ["15m"]
+    assert _ratings_conflict("SELL", {"5m":"SELL", "15m":"SELL", "30m":"BUY"}) == ["30m"]
+    assert _ratings_conflict("BUY", {"5m":"BUY", "15m":"BUY", "30m":"N/A"}) == ["30m"]
+    test_rating_candles = [Candle(i*300000,100+i*0.1,102+i*0.1,99+i*0.1,101+i*0.1,10) for i in range(320)]
+    assert calculate_technical_rating(test_rating_candles) in ("BUY","SELL","NEUTRAL")
     test_now = 1_000_000
     active = _active_signal_cooldowns({"BTC":test_now+SIGNAL_COOLDOWN_MS,"OLD":test_now},test_now)
     assert list(active) == ["BTC"]
@@ -1783,9 +1835,9 @@ def _self_test() -> None:
     report = build_report(12,"PF_XBTUSD",{"macd_30m_direction":"BUY","rsi_1h":75,
         "macd_1d_direction":"BUY","macd_4h_direction":"BUY","macd_1h_direction":"BUY",
         "macd_5m_direction":"BUY", "sqz15_color":"DARK_RED"},[],75,
-        {"5m":"BUY","15m":"BUY","1h":"BUY","4h":"BUY","1d":"BUY"})
+        {"5m":"BUY","15m":"BUY","30m":"BUY"})
     assert "Scanner 7.95" in report and "𝗡𝗢 𝗕𝗨𝗬" in report and "No final BUY/SELL signals" in report
-    assert "30m/15m/5m" not in report and "Impulse MACD (1d/4h/1h/30m/5m)" in report
+    assert "30m/15m/5m" not in report and "Impulse MACD (1d/4h/1h/30m/5m)" in report and "Technical Ratings (All) — 5m/15m/30m" in report
     print("Scanner 7.95 self-tests: OK")
 
 
