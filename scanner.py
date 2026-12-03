@@ -9,8 +9,9 @@ signals and rechecks every post-initial filter without repeating 5m SQZMOM.
 A final independent 60m basket then waits only for matching 5m Impulse MACD
 line position; earlier filters are not repeated during this final wait.
 BTC is scanned like every other symbol; its 30m Impulse MACD only prioritizes
-report order and never globally gates another symbol. Technical Ratings are
-informational. Report numbering uses Asia/Tehran.
+report order and never globally gates another symbol. Native TradingView v3
+Technical Ratings are calculated from Kraken candles and strictly gate final
+signals on matching 5m/15m/30m directions. Report numbering uses Asia/Tehran.
 """
 from __future__ import annotations
 
@@ -1155,8 +1156,8 @@ def _filter_signals_by_cooldown(
 
 # ---------------------------------------------------------------------------
 # Native Technical Ratings — calculated only from closed Kraken Futures candles.
-# Calculation follows TradingView's published TechnicalRating v3 indicator set
-# (MPL-2.0 source credit: © TradingView; see its public TechnicalRating library).
+# Formula/conditions are ported from TradingView TechnicalRating v3 (2024-11-29),
+# © TradingView, MPL-2.0: https://www.mozilla.org/en-US/MPL/2.0/ .
 # No TradingView API, ticker resolution, or symbol search is used.
 # ---------------------------------------------------------------------------
 
@@ -1191,7 +1192,7 @@ def _stoch_series(candles: list[Candle], length: int = 14) -> list[float | None]
         highest = max(c.high for c in candles[i-length+1:i+1])
         lowest = min(c.low for c in candles[i-length+1:i+1])
         span = highest - lowest
-        out[i] = 50.0 if span == 0 else 100.0 * (candles[i].close - lowest) / span
+        out[i] = None if span == 0 else 100.0 * (candles[i].close - lowest) / span
     return out
 
 
@@ -1206,7 +1207,7 @@ def _stoch_rsi_series(closes: list[float], rsi_length: int = 14,
         if any(v is None for v in window):
             continue
         low, high = min(float(v) for v in window), max(float(v) for v in window)
-        out[i] = 50.0 if high == low else 100.0 * (float(rsis[i]) - low) / (high - low)
+        out[i] = None if high == low else 100.0 * (float(rsis[i]) - low) / (high - low)
     return out
 
 
@@ -1354,7 +1355,7 @@ def calculate_technical_rating(candles: list[Candle]) -> str:
     wr: list[float | None] = [None] * len(close)
     for i in range(13,len(close)):
         hh=max(high[i-13:i+1]); ll=min(low[i-13:i+1])
-        wr[i] = -50.0 if hh == ll else -100.0*(hh-close[i])/(hh-ll)
+        wr[i] = None if hh == ll else -100.0*(hh-close[i])/(hh-ll)
     if wr[-1] is not None and wr[-2] is not None:
         add_rating(other_ratings, 1.0 if wr[-1] < -80 and wr[-1] > wr[-2] else -1.0 if wr[-1] > -20 and wr[-1] < wr[-2] else 0.0)
 
@@ -1373,10 +1374,12 @@ def calculate_technical_rating(candles: list[Candle]) -> str:
         tr.append(max(candle.high,candles[i-1].close if i else candle.close)-min(candle.low,candles[i-1].close if i else candle.close))
     uo = None
     if len(close)>=28:
-        def ratio(length: int) -> float:
+        def ratio(length: int) -> float | None:
             den=sum(tr[-length:])
-            return 0.0 if den == 0 else sum(bp[-length:])/den
-        uo = 100.0*(4.0*ratio(7)+2.0*ratio(14)+ratio(28))/7.0
+            return None if den == 0 else sum(bp[-length:])/den
+        r7, r14, r28 = ratio(7), ratio(14), ratio(28)
+        if r7 is not None and r14 is not None and r28 is not None:
+            uo = 100.0*(4.0*r7+2.0*r14+r28)/7.0
     if uo is not None:
         add_rating(other_ratings, 1.0 if uo > 70 else -1.0 if uo < 30 else 0.0)
 
@@ -1801,6 +1804,8 @@ def _self_test() -> None:
     assert _ratings_conflict("BUY", {"5m":"BUY", "15m":"BUY", "30m":"N/A"}) == ["30m"]
     test_rating_candles = [Candle(i*300000,100+i*0.1,102+i*0.1,99+i*0.1,101+i*0.1,10) for i in range(320)]
     assert calculate_technical_rating(test_rating_candles) in ("BUY","SELL","NEUTRAL")
+    assert _rating_status(0.5) == "BUY" and _rating_status(0.1) == "NEUTRAL"
+    assert _rating_status(-0.5) == "SELL" and _rating_status(-0.1) == "NEUTRAL"
     test_now = 1_000_000
     active = _active_signal_cooldowns({"BTC":test_now+SIGNAL_COOLDOWN_MS,"OLD":test_now},test_now)
     assert list(active) == ["BTC"]
