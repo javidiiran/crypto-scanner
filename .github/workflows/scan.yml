@@ -1,4 +1,5 @@
-name: Scanner 7.8 Continuous Runner
+
+name: Scanner 7.95 Continuous Runner
 
 on:
   # Recovery/fallback trigger. Normal continuation is queued by the run itself.
@@ -11,7 +12,7 @@ permissions:
   actions: write
 
 concurrency:
-  group: scanner7-continuous-runner
+  group: scanner795-continuous-runner
   cancel-in-progress: false
 
 jobs:
@@ -40,14 +41,14 @@ jobs:
       - name: Test continuous runner
         run: python -u continuous_runner.py --self-test
 
-      - name: Run Scanner 7.8 Continuous Runner
+      - name: Run Scanner 7.95 Continuous Runner
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
           PYTHONUNBUFFERED: "1"
         run: python -u continuous_runner.py
 
-      - name: Persist scanner state
+      - name: Persist Scanner 7.95 state
         if: always()
         run: |
           if [ -f state.json ]; then
@@ -55,24 +56,23 @@ jobs:
             git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
             git add state.json
             if ! git diff --cached --quiet; then
-              git commit -m "Update Scanner 7.8 state [skip ci]"
+              git commit -m "Update Scanner 7.95 state [skip ci]"
               git push
             fi
           else
             echo "state.json was not created; nothing to persist."
           fi
 
-      # GITHUB_TOKEN is allowed to create workflow_dispatch runs. The new run
-      # queues behind this one because both use the same concurrency group.
-      - name: Queue the next continuous session
+      # Queue the next run after this session.
+      - name: Queue the next Scanner 7.95 session
         if: ${{ always() && !cancelled() }}
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TARGET_REF: ${{ github.ref_name }}
         run: |
           for attempt in 1 2 3; do
-            if gh workflow run scanner7-continuous.yml --ref "$TARGET_REF"; then
-              echo "Next Scanner 7.8 session queued."
+            if gh workflow run scanner795-continuous.yml --ref "$TARGET_REF"; then
+              echo "Next Scanner 7.95 session queued."
               exit 0
             fi
             echo "Dispatch attempt $attempt failed; retrying..."
