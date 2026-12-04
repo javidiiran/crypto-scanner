@@ -610,17 +610,14 @@ def impulse_macd_transition_markers(
 
 def impulse_direction_from_values(md: list[float | None], signal: list[float | None],
                                   reference_price: float) -> str | None:
-    """Return a direction only when the latest two valid bars change sides.
+    """Return the latest valid MD/Signal position; no crossover is required.
 
-    The reference_price argument is retained for call compatibility; it is not
-    used to invent a neutral tolerance. MD==0 and MD==Signal bars are skipped.
+    The reference_price argument is retained for call compatibility. MD==0
+    and MD==Signal bars are skipped; the latest remaining position determines
+    BUY (MD>Signal) or SELL (MD<Signal), even if prior bars had the same side.
     """
     valid = impulse_macd_valid_positions(md, signal)
-    if len(valid) < 2:
-        return None
-    previous_direction = valid[-2][1]
-    latest_direction = valid[-1][1]
-    return latest_direction if previous_direction != latest_direction else None
+    return valid[-1][1] if valid else None
 
 
 def impulse_macd_direction(candles: list[Candle]) -> str | None:
@@ -1964,14 +1961,14 @@ def _self_test() -> None:
     assert _sqzmom_15m_confirms("DARK_GREEN", "SELL")
     assert _sqzmom_15m_confirms("LIGHT_RED", "SELL")
     assert not _sqzmom_15m_confirms("LIGHT_GREEN", "SELL")
-    # Impulse direction changes compare the last two valid bars; zero/equality bars are skipped.
+    # Impulse confirmation is position-based; zero/equality bars are skipped, no crossover required.
     assert impulse_direction_from_values([2.0, 2.2, -2.4], [1.0, 1.1, -1.2], 100.0) == "SELL"
     assert impulse_direction_from_values([-2.0, -2.2, 2.4], [-1.0, -1.1, 1.2], 100.0) == "BUY"
-    assert impulse_direction_from_values([2.0, 2.2, 2.4], [1.0, 1.1, 1.2], 100.0) is None
+    assert impulse_direction_from_values([2.0, 2.2, 2.4], [1.0, 1.1, 1.2], 100.0) == "BUY"
     assert impulse_direction_from_values([1.0, 0.0, 2.0, 3.0], [0.5, 0.1, 2.0, 4.0], 100.0) == "SELL"
-    assert impulse_direction_from_values([1.0, 0.0, 2.0], [0.5, 0.1, 1.0], 100.0) is None
+    assert impulse_direction_from_values([1.0, 0.0, 2.0], [0.5, 0.1, 1.0], 100.0) == "BUY"
     assert impulse_direction_from_values([1.0, 1.1, 1.2], [1.0, 1.1, 1.2], 100.0) is None
-    assert impulse_direction_from_values([1.0, 1.1, 1.2], [0.0, 0.4, 0.0], 100.0) is None
+    assert impulse_direction_from_values([1.0, 1.1, 1.2], [0.0, 0.4, 0.0], 100.0) == "BUY"
     assert impulse_macd_transition_markers(
         [1.0, 0.0, 2.0, -2.0, -3.0, 4.0],
         [0.5, 0.1, 2.0, -1.0, -2.0, 3.0],
