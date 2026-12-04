@@ -75,7 +75,7 @@ jobs:
       # Queue the next run after this session, including while scan is paused.
       # The persisted scan_control.json keeps it paused across Actions sessions.
       - name: Queue the next Scanner 7.97 session
-        if: ${{ always() && !cancelled() }}
+        if: ${{ success() }}
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TARGET_REF: ${{ github.ref_name }}
