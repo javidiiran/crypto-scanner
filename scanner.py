@@ -1,17 +1,16 @@
 #!/usr/bin/env python3
-"""Scanner 7.95 — independent Kraken Futures scanner.
+"""Scanner 7.97 — independent Kraken Futures scanner.
 
 A closed 5m SQZMOM event enters an independent 30m pending basket for the
 same symbol's closed 15m SQZMOM color confirmation. After confirmation, the
 symbol's ADX 5m/15m, 30m LazyBear Impulse MACD position, and 15m exhaustion
 filters are evaluated. A separate 60m RSI-fatigue basket delays overextended
 signals and rechecks every post-initial filter without repeating 5m SQZMOM.
-A final independent 60m basket then waits only for matching 5m Impulse MACD
-line position; earlier filters are not repeated during this final wait.
-BTC is scanned like every other symbol; its 30m Impulse MACD only prioritizes
-report order and never globally gates another symbol. Native TradingView v3
-Technical Ratings are calculated from Kraken candles and strictly gate final
-signals on matching 5m/15m/30m directions. Report numbering uses Asia/Tehran.
+A final independent 60m basket waits for matching closed 5m and 1m Impulse
+MACD line positions; earlier filters are not repeated during this final wait.
+After both Impulse timeframes confirm, each signal symbol's own All Technical
+Ratings on 5m/15m/30m must match its direction; BTC Technical Ratings are
+informational only. BTC 30m Impulse MACD only prioritizes report order. Report numbering uses Asia/Tehran.
 """
 from __future__ import annotations
 
@@ -49,7 +48,7 @@ CANDLE_LIMIT = 500
 WORKERS = max(2, min(20, int(os.getenv("SCAN_WORKERS", "10"))))
 STATE_PATH = Path(os.getenv("STATE_PATH", "state.json"))
 # New key isolates this version from earlier FVG-based Scanner 7 state.
-STATE_KEY = "scanner795_independent_pending_baskets_v1"
+STATE_KEY = "scanner797_independent_pending_baskets_v1"
 
 # LazyBear SQZMOM source inputs. Histogram val uses KC length 20; the other
 # inputs are retained here to document the exact source defaults.
@@ -71,6 +70,7 @@ REPORT_TIMEZONE = ZoneInfo("Asia/Tehran")
 PENDING_15M_MS = 30 * 60 * 1000
 PENDING_RSI_MS = 60 * 60 * 1000
 PENDING_FINAL_IMPULSE_MS = 60 * 60 * 1000
+INTERVAL_1M_MS = 60 * 1000
 INTERVAL_1H_MS = 60 * 60 * 1000
 
 logging.basicConfig(
@@ -78,10 +78,10 @@ logging.basicConfig(
     format="%(asctime)s %(levelname)s %(message)s",
     datefmt="%Y-%m-%d %H:%M:%S UTC",
 )
-LOG = logging.getLogger("scanner7.95")
+LOG = logging.getLogger("scanner7.97")
 
 SESSION = requests.Session()
-SESSION.headers.update({"User-Agent": "Scanner7.95-BTC-Impulse-MACD-Gates/1.0", "Accept": "application/json"})
+SESSION.headers.update({"User-Agent": "Scanner7.97-BTC-Impulse-MACD-Gates/1.0", "Accept": "application/json"})
 
 
 @dataclass(frozen=True)
@@ -483,7 +483,7 @@ def zlema(values: list[float], length: int) -> list[float | None]:
             for first, second in zip(ema1, ema2)]
 
 
-def impulse_macd_series(candles: list[Candle]) -> tuple[list[float], list[float | None]]:
+def impulse_macd_series(candles: list[Candle]) -> tuple[list[float | None], list[float | None]]:
     """LazyBear Impulse MACD (MD) and SMA signal using the actual ZLEMA formula.
 
     Source: hlc3; hi/lo: SMMA(34); mi: LazyBear ZLEMA(hlc3, 34),
@@ -498,62 +498,129 @@ def impulse_macd_series(candles: list[Candle]) -> tuple[list[float], list[float 
     lo = smma([c.low for c in candles], IMPULSE_LENGTH)
     mi = zlema(source, IMPULSE_LENGTH)
 
-    md: list[float] = []
+    # Preserve Pine/LazyBear warm-up na values. A bar before SMMA(34)
+    # exists is NOT an MD=0 neutral bar; it is unavailable data.
+    md: list[float | None] = []
     for i, value in enumerate(mi):
         if value is None or hi[i] is None or lo[i] is None:
-            md.append(0.0)
+            md.append(None)
         elif value > float(hi[i]):
             md.append(value - float(hi[i]))
         elif value < float(lo[i]):
             md.append(value - float(lo[i]))
         else:
+            # This is a genuine LazyBear neutral bar: ZLEMA is inside SMMA bands.
             md.append(0.0)
+    # Pine ta.sma(md, 9) remains na until nine consecutive valid MD values exist.
     signal_line = sma(md, IMPULSE_SIGNAL_LENGTH)
     return md, signal_line
 
 
-def impulse_direction_from_values(md: list[float], signal: list[float | None],
-                                  reference_price: float) -> str | None:
-    """Confirm direction from the latest closed candle's MD/Signal positions.
+def impulse_macd_valid_positions(
+    md: list[float | None], signal: list[float | None]
+) -> list[tuple[int, str]]:
+    """Return indexed valid MD/Signal positions, skipping unavailable and exact neutral bars.
 
-    No fresh crossover is required. MD above Signal confirms BUY; Signal above
-    MD confirms SELL. Equality/near-equality, zero/invalid latest values, and
-    a pair of effectively horizontal lines over the last three points are neutral.
+    MD == 0 is the only MD-zero neutral zone produced by LazyBear's formula.
+    Exact MD == Signal bars are also ignored. No epsilon/tolerance is applied.
     """
-    lookback = 3
-    if len(md) < lookback or len(signal) < lookback:
-        return None
-    md_window = md[-lookback:]
-    signal_window = signal[-lookback:]
-    if any(value is None for value in signal_window):
-        return None
-    try:
-        md_values = [float(value) for value in md_window]
-        signal_values = [float(value) for value in signal_window]
-        price = abs(float(reference_price))
-    except (TypeError, ValueError, OverflowError):
-        return None
-    if not all(math.isfinite(value) for value in md_values + signal_values):
-        return None
+    valid: list[tuple[int, str]] = []
+    for index, (md_value, signal_value) in enumerate(zip(md, signal)):
+        if md_value is None or signal_value is None:
+            continue
+        try:
+            md_number = float(md_value)
+            signal_number = float(signal_value)
+        except (TypeError, ValueError, OverflowError):
+            continue
+        if not math.isfinite(md_number) or not math.isfinite(signal_number):
+            continue
+        if md_number == 0.0 or md_number == signal_number:
+            continue
+        valid.append((index, "BUY" if md_number > signal_number else "SELL"))
+    return valid
 
-    epsilon = max(price * 1e-8, 1e-12)
-    md_now = md_values[-1]
-    signal_now = signal_values[-1]
-    if abs(md_now) <= epsilon or abs(signal_now) <= epsilon:
-        return None
 
-    # Reject a genuinely flat/frozen pair, but do not require either line to
-    # have crossed or changed sides during this lookback.
-    if (max(md_values) - min(md_values) <= epsilon
-            and max(signal_values) - min(signal_values) <= epsilon):
-        return None
+def impulse_macd_neutral_positions(
+    md: list[float | None], signal: list[float | None]
+) -> dict[str, list[int]]:
+    """Return exact neutral bar indices for chart highlighting (no epsilon)."""
+    zero_positions: list[int] = []
+    equal_positions: list[int] = []
+    for index, (md_value, signal_value) in enumerate(zip(md, signal)):
+        if md_value is None or signal_value is None:
+            continue
+        try:
+            md_number = float(md_value)
+            signal_number = float(signal_value)
+        except (TypeError, ValueError, OverflowError):
+            continue
+        if not math.isfinite(md_number) or not math.isfinite(signal_number):
+            continue
+        if md_number == 0.0:
+            zero_positions.append(index)
+        if md_number == signal_number:
+            equal_positions.append(index)
+    return {"md_zero": zero_positions, "md_equals_signal": equal_positions}
 
-    difference = md_now - signal_now
-    if difference > epsilon:
-        return "BUY"
-    if difference < -epsilon:
-        return "SELL"
-    return None
+
+def _draw_impulse_neutral_zones(ax: Any, md: list[float],
+                                signal: list[float | None]) -> None:
+    """Visibly shade exact MD=0 and MD=Signal neutral runs on every Impulse chart."""
+    neutral = impulse_macd_neutral_positions(md, signal)
+    for key, color, label in (
+        ("md_zero", "#78909C", "MD = 0 | neutral"),
+        ("md_equals_signal", "#FFB74D", "MD = Signal | neutral"),
+    ):
+        positions = neutral[key]
+        if not positions:
+            continue
+        runs: list[tuple[int, int]] = []
+        start = previous = positions[0]
+        for position in positions[1:]:
+            if position == previous + 1:
+                previous = position
+                continue
+            runs.append((start, previous))
+            start = previous = position
+        runs.append((start, previous))
+        for run_index, (first, last) in enumerate(runs):
+            ax.axvspan(first - 0.5, last + 0.5, color=color, alpha=0.20,
+                       zorder=0, label=label if run_index == 0 else None)
+        if key == "md_zero":
+            ax.scatter(positions, [0.0] * len(positions), marker="s", s=34,
+                       facecolors="none", edgecolors=color, linewidths=1.2,
+                       zorder=4)
+        else:
+            ax.scatter(positions, [float(md[i]) for i in positions], marker="x",
+                       s=38, color=color, linewidths=1.4, zorder=4)
+
+
+def impulse_macd_transition_markers(
+    md: list[float | None], signal: list[float | None]
+) -> list[tuple[int, str]]:
+    """Return every direction-change marker between consecutive valid bars."""
+    valid = impulse_macd_valid_positions(md, signal)
+    return [
+        (valid[i][0], valid[i][1])
+        for i in range(1, len(valid))
+        if valid[i - 1][1] != valid[i][1]
+    ]
+
+
+def impulse_direction_from_values(md: list[float | None], signal: list[float | None],
+                                  reference_price: float) -> str | None:
+    """Return a direction only when the latest two valid bars change sides.
+
+    The reference_price argument is retained for call compatibility; it is not
+    used to invent a neutral tolerance. MD==0 and MD==Signal bars are skipped.
+    """
+    valid = impulse_macd_valid_positions(md, signal)
+    if len(valid) < 2:
+        return None
+    previous_direction = valid[-2][1]
+    latest_direction = valid[-1][1]
+    return latest_direction if previous_direction != latest_direction else None
 
 
 def impulse_macd_direction(candles: list[Candle]) -> str | None:
@@ -627,9 +694,9 @@ def sort_signals(items: list[dict[str, Any]], priority_direction: str) -> list[d
 def build_report(report_number: int, btc_symbol: str, btc_data: dict[str, Any],
                  signals: list[dict[str, Any]], btc_rsi: float | None,
                  btc_ratings: dict[str, str] | None = None) -> str:
-    """Build the complete 7.95 text report. Telegram supports emphasis, not font colors."""
+    """Build the complete 7.97 text report. Telegram supports emphasis, not font colors."""
     digits = str(report_number).translate(str.maketrans("0123456789", "𝟬𝟭𝟮𝟯𝟰𝟱𝟲𝟳𝟴𝟵"))
-    lines = [f"🔷 𝗥𝗘𝗣𝗢𝗥𝗧 #{digits} | Scanner 7.95 | Kraken Futures",
+    lines = [f"🔷 𝗥𝗘𝗣𝗢𝗥𝗧 #{digits} | Scanner 7.97 | Kraken Futures",
              "SQZMOM 5m → SQZMOM 15m → Symbol Impulse MACD 30m | ADX 5m/15m | RSI fatigue 1h"]
     btc_direction = btc_data.get("macd_30m_direction") or "N/A"
     btc_has_final_signal = any(item.get("symbol") == btc_symbol for item in signals)
@@ -638,8 +705,9 @@ def build_report(report_number: int, btc_symbol: str, btc_data: dict[str, Any],
                   f"BTC: {btc_symbol} | {btc_status} | SQZMOM 15m latest histogram color: {btc_data.get('sqz15_color','N/A')}",
                   f"BTC Impulse MACD 30m: {btc_direction}",
                   f"RSI 1h: {btc_rsi:.2f}" if btc_rsi is not None else "RSI 1h: N/A"])
-    lines.append("BTC Technical Ratings (All) — 5m/15m/30m: " + "/".join(
-        str((btc_ratings or {}).get(tf) or "N/A") for tf in ("5m", "15m", "30m")))
+    lines.append("BTC Technical Ratings (All) — 5m/15m/30m/1h/4h/1d: " + "/".join(
+        str((btc_ratings or {}).get(tf) or "N/A")
+        for tf in ("5m", "15m", "30m", "1h", "4h", "1d")))
     if btc_rsi is not None and btc_rsi > 70:
         lines.append("🔴 𝗡𝗢 𝗕𝗨𝗬 — BTC RSI 1h is above 70 (informational warning)")
     elif btc_rsi is not None and btc_rsi < 30:
@@ -656,9 +724,6 @@ def build_report(report_number: int, btc_symbol: str, btc_data: dict[str, Any],
                      f"Impulse MACD 30m: {item.get('macd_30m_direction','N/A')} | "
                      f"RSI 1h: {fmt_num(item.get('rsi_1h'))} | "
                      f"24h: {fmt_pct(item.get('change24h'))} | 1h: {fmt_pct(item.get('change1h'))}")
-        ratings = item.get("ratings", {})
-        lines.append("   Technical Ratings (All) — 5m/15m/30m: " + "/".join(
-            str(ratings.get(tf) or "N/A") for tf in ("5m", "15m", "30m")))
     lines.extend(["", "BTC charts are attached first; each final signal then has its own 30m chart + Impulse MACD."])
     return "\n".join(lines)
 
@@ -674,7 +739,7 @@ def stale_data_report(stale_symbols: list[str]) -> str:
     if len(stale_symbols) > 20:
         shown += f", and {len(stale_symbols) - 20} more"
     return (
-        "Scanner 7.95 | DATA DELAY - SIGNALS WITHHELD\n"
+        "Scanner 7.97 | DATA DELAY - SIGNALS WITHHELD\n"
         "No BUY or SELL signals are being reported because the latest closed "
         "5-minute SQZMOM/ADX, 15-minute ADX/exhaustion, or 30-minute Impulse MACD candle data is more than one full candle "
         "behind the latest expected closed candle.\n"
@@ -688,7 +753,7 @@ def stale_data_report(stale_symbols: list[str]) -> str:
 # ---------------------------------------------------------------------------
 def load_state() -> dict:
     if not STATE_PATH.exists():
-        return {"schema_version":795, STATE_KEY:{
+        return {"schema_version":797, STATE_KEY:{
             "last_stale_fingerprint":None, "signal_cooldowns_until":{},
             "pending_sqzmom15":{}, "pending_rsi_fatigue":{},
             "pending_final_impulse5":{}, "last_initial_sqzmom5_candle":{}, "report_date_tehran":None,
@@ -708,7 +773,7 @@ def load_state() -> dict:
     for key in ("signal_cooldowns_until","pending_sqzmom15","pending_rsi_fatigue","pending_final_impulse5","last_initial_sqzmom5_candle"):
         if not isinstance(data.get(key),dict):
             data[key]={}
-    state["schema_version"] = 795
+    state["schema_version"] = 797
     return state
 
 def save_state(state: dict) -> None:
@@ -742,8 +807,8 @@ def send_telegram(message: str) -> bool:
 
     reply_markup = {
         "inline_keyboard": [[
-            {"text": "▶ START SCAN", "callback_data": "scanner795_start"},
-            {"text": "■ STOP SCAN", "callback_data": "scanner795_stop"},
+            {"text": "▶ START SCAN", "callback_data": "scanner797_start"},
+            {"text": "■ STOP SCAN", "callback_data": "scanner797_stop"},
         ]]
     }
     try:
@@ -1009,7 +1074,7 @@ def create_btc_chart_images(btc_symbol: str, output_dir: str) -> tuple[str, str]
     macd_all, macd_signal_all = impulse_macd_series(candles_30m_all)
     macd_values = macd_all[-50:]
     macd_signal_values = macd_signal_all[-50:]
-    if len(macd_values) != 50 or len(macd_signal_values) != 50 or any(v is None for v in macd_signal_values):
+    if len(macd_values) != 50 or len(macd_signal_values) != 50 or any(v is None for v in macd_values) or any(v is None for v in macd_signal_values):
         raise RuntimeError("Could not calculate 50 complete BTC Impulse MACD points")
 
     rsi_all = rsi_values([c.close for c in candles_1h_all], EXHAUSTION_RSI_LENGTH)
@@ -1034,8 +1099,26 @@ def create_btc_chart_images(btc_symbol: str, output_dir: str) -> tuple[str, str]
     price_ax.set_ylabel("Price (USD)")
     price_ax.grid(True, alpha=0.2)
     x30 = list(range(50))
-    macd_ax.plot(x30, macd_values, color="#2962FF", linewidth=1.5, label="MD")
-    macd_ax.plot(x30, macd_signal_values, color="#FF6D00", linewidth=1.5, label="Signal")
+    macd_ax.plot(x30, macd_values, color="#2962FF", linewidth=1.5, label="MD", zorder=2)
+    macd_ax.plot(x30, macd_signal_values, color="#FF6D00", linewidth=1.5, label="Signal", zorder=2)
+    _draw_impulse_neutral_zones(macd_ax, macd_values, macd_signal_values)
+    btc_offset = len(candles_30m_all) - 50
+    btc_markers = [
+        (index - btc_offset, direction)
+        for index, direction in impulse_macd_transition_markers(macd_all, macd_signal_all)
+        if btc_offset <= index < btc_offset + 50
+    ]
+    for marker_direction, marker, marker_color in (
+        ("BUY", "^", "#00C853"), ("SELL", "v", "#D50000")
+    ):
+        selected = [(index, macd_values[index]) for index, direction in btc_markers
+                    if direction == marker_direction]
+        if selected:
+            macd_ax.scatter(
+                [item[0] for item in selected], [item[1] for item in selected],
+                marker=marker, color=marker_color, s=75, zorder=5,
+                label=f"{marker_direction} direction change",
+            )
     macd_ax.axhline(0, color="#888888", linewidth=0.8, alpha=0.8)
     macd_ax.set_ylabel("Impulse MD")
     macd_ax.legend(loc="upper left", ncol=2, frameon=False)
@@ -1082,7 +1165,7 @@ def create_symbol_30m_chart(symbol: str, output_dir: str, filename: str) -> str:
     candles = candles_all[-50:]
     md = md_all[-50:]
     sig = sig_all[-50:]
-    if len(candles) != 50 or any(v is None for v in sig):
+    if len(candles) != 50 or any(v is None for v in md) or any(v is None for v in sig):
         raise RuntimeError(f"Could not calculate 50 complete Impulse MACD points for {symbol}")
     plt.rcParams.update({"font.size": 9, "axes.grid": True, "grid.alpha": 0.22})
     fig, (price_ax, macd_ax) = plt.subplots(2, 1, figsize=(13, 8), sharex=True,
@@ -1093,8 +1176,26 @@ def create_symbol_30m_chart(symbol: str, output_dir: str, filename: str) -> str:
     price_ax.set_ylabel("Price")
     price_ax.grid(True, alpha=0.2)
     x = list(range(50))
-    macd_ax.plot(x, md, color="#2962FF", linewidth=1.5, label="MD")
-    macd_ax.plot(x, [float(v) for v in sig], color="#FF6D00", linewidth=1.5, label="Signal")
+    macd_ax.plot(x, md, color="#2962FF", linewidth=1.5, label="MD", zorder=2)
+    macd_ax.plot(x, [float(v) for v in sig], color="#FF6D00", linewidth=1.5, label="Signal", zorder=2)
+    _draw_impulse_neutral_zones(macd_ax, md, sig)
+    chart_offset = len(candles_all) - 50
+    chart_markers = [
+        (index - chart_offset, direction)
+        for index, direction in impulse_macd_transition_markers(md_all, sig_all)
+        if chart_offset <= index < chart_offset + 50
+    ]
+    for marker_direction, marker, marker_color in (
+        ("BUY", "^", "#00C853"), ("SELL", "v", "#D50000")
+    ):
+        selected = [(index, md[index]) for index, direction in chart_markers
+                    if direction == marker_direction]
+        if selected:
+            macd_ax.scatter(
+                [item[0] for item in selected], [item[1] for item in selected],
+                marker=marker, color=marker_color, s=75, zorder=5,
+                label=f"{marker_direction} direction change",
+            )
     macd_ax.axhline(0, color="#888888", linewidth=0.8, alpha=0.8)
     macd_ax.set_ylabel("Impulse MD")
     macd_ax.legend(loc="upper left", ncol=2, frameon=False)
@@ -1418,6 +1519,40 @@ def fetch_technical_ratings(symbols: list[str], bundles: dict[str, dict[str, Any
     return result
 
 
+def fetch_btc_reporting_technical_ratings(
+    btc_symbol: str,
+    btc_bundle: dict[str, Any],
+    existing_ratings: dict[str, str],
+) -> dict[str, str]:
+    """Add BTC-only 1h/4h/1d All Technical Ratings for display; never used as a signal gate."""
+    ratings = dict(existing_ratings)
+    timeframe_specs = (
+        ("1h", btc_bundle.get("c1h"), INTERVAL_1H_MS),
+        ("4h", None, 4 * 60 * 60 * 1000),
+        ("1d", None, 24 * 60 * 60 * 1000),
+    )
+    for timeframe, candles, interval_ms in timeframe_specs:
+        try:
+            if candles is None:
+                candles = fetch_candles(btc_symbol, timeframe, interval_ms)
+                btc_bundle[f"c{timeframe}"] = candles
+            if len(candles) < 260:
+                ratings[timeframe] = "N/A"
+                LOG.warning("BTC %s Technical Ratings unavailable: only %d closed candles",
+                            timeframe, len(candles))
+                continue
+            if candle_is_stale(candles[-1], interval_ms):
+                ratings[timeframe] = "N/A"
+                LOG.warning("BTC %s Technical Ratings unavailable: latest closed candle is stale",
+                            timeframe)
+                continue
+            ratings[timeframe] = calculate_technical_rating(candles)
+        except Exception as exc:
+            ratings[timeframe] = "N/A"
+            LOG.warning("BTC %s Technical Ratings report value unavailable: %s", timeframe, exc)
+    return ratings
+
+
 def _ratings_conflict(direction: str, ratings: dict[str, str]) -> list[str]:
     """Strict alignment gate: all 5m/15m/30m ratings must equal the signal direction."""
     expected = str(direction).upper()
@@ -1425,8 +1560,16 @@ def _ratings_conflict(direction: str, ratings: dict[str, str]) -> list[str]:
             if str(ratings.get(tf, "N/A")).upper() != expected]
 
 
+def _btc_ratings_consensus(ratings: dict[str, str]) -> str | None:
+    """Return BUY/SELL only when BTC All ratings agree on 5m, 15m and 30m."""
+    values = [str(ratings.get(tf, "N/A")).upper() for tf in ("5m", "15m", "30m")]
+    if values[0] in ("BUY", "SELL") and values.count(values[0]) == 3:
+        return values[0]
+    return None
+
+
 def fetch_symbol_bundle(symbol: str) -> tuple[str, dict[str, Any]]:
-    """Fetch closed candles once per symbol for all independent 7.95 stages."""
+    """Fetch closed candles once per symbol for all independent 7.97 stages."""
     try:
         c5 = fetch_candles(symbol, "5m", SQZ_INTERVAL_MS)
         c15 = fetch_candles(symbol, "15m", INTERVAL_15M_MS)
@@ -1608,9 +1751,9 @@ def run() -> int:
             "rsi_1h":data.get("rsi_1h"), "change1h":change_1h(data["c15"]),
             "change24h":ticker_change_24h(tickers.get(symbol)), "candle_time":entry.get("initial_5m_candle_time")}
 
-    # 4) Final independent basket: candidates that have passed every existing
-    #    stage wait up to 60m for the same position-based Impulse MACD rule on 5m.
-    #    Once admitted here, none of the earlier filters is re-run.
+    # 4) Final independent basket: candidates that have passed every
+    #    earlier stage wait up to 60m for BOTH closed 5m and 1m Impulse MACD
+    #    directions to match. Earlier filters are not repeated during this wait.
     for symbol, candidate in final_candidates.items():
         existing = pending_final.get(symbol)
         if isinstance(existing, dict) and existing.get("direction") == candidate.get("direction"):
@@ -1637,7 +1780,7 @@ def run() -> int:
             continue
         if now_ms >= expires_at:
             pending_final.pop(symbol, None)
-            LOG.info("Final 5m Impulse wait expired: %s %s", symbol, entry.get("direction"))
+            LOG.info("Final 5m+1m Impulse wait expired: %s %s", symbol, entry.get("direction"))
             continue
 
         direction = entry.get("direction")
@@ -1645,43 +1788,70 @@ def run() -> int:
             pending_final.pop(symbol, None)
             continue
 
-        # A previously confirmed candidate stays ready for delivery retries;
-        # otherwise only the 5m Impulse MACD position is checked on each scan.
-        if not entry.get("ready"):
-            data = bundles.get(symbol)
-            if not data or data.get("reason") != "ok":
+        # Revalidate both latest CLOSED timeframe directions on every scan,
+        # including delivery retries. Neither confirmation remains valid if
+        # either timeframe turns against the pending signal.
+        data = bundles.get(symbol)
+        if not data or data.get("reason") != "ok":
+            entry["ready"] = False
+            entry.pop("confirmed_at", None)
+            continue
+
+        try:
+            candles_1m = fetch_candles(symbol, "1m", INTERVAL_1M_MS)
+            if (len(candles_1m) < IMPULSE_LENGTH + IMPULSE_SIGNAL_LENGTH + 2
+                    or candle_is_stale(candles_1m[-1], INTERVAL_1M_MS)):
+                entry["ready"] = False
+                entry.pop("confirmed_at", None)
+                LOG.info("Final 1m Impulse data unavailable/stale: %s; keep waiting", symbol)
                 continue
-            if data.get("macd_5m_direction") != direction:
-                continue
-            entry["ready"] = True
-            entry["confirmed_at"] = now_ms
-            LOG.info("Final 5m Impulse confirmed: %s %s", symbol, direction)
+            impulse_1m_direction = impulse_macd_direction(candles_1m)
+        except Exception as exc:
+            entry["ready"] = False
+            entry.pop("confirmed_at", None)
+            LOG.warning("Final 1m Impulse check failed for %s; keep waiting: %s", symbol, exc)
+            continue
+
+        impulse_5m_direction = data.get("macd_5m_direction")
+        if impulse_5m_direction != direction or impulse_1m_direction != direction:
+            entry["ready"] = False
+            entry.pop("confirmed_at", None)
+            LOG.info("Final Impulse not aligned yet: %s signal=%s 5m=%s 1m=%s",
+                     symbol, direction, impulse_5m_direction or "N/A",
+                     impulse_1m_direction or "N/A")
+            continue
+
+        entry["ready"] = True
+        entry["confirmed_at"] = now_ms
+        LOG.info("Final 5m+1m Impulse confirmed: %s %s", symbol, direction)
 
         candidate = entry.get("candidate")
         if isinstance(candidate, dict):
             final_candidates[symbol] = candidate
 
-    # 5) Technical Ratings gate: reject a signal only when All is explicitly
-    #    opposite on 5m, 15m, or 30m. NEUTRAL/N/A are not opposite directions.
+    # 5) Final gate: each signal symbol's own All Technical Ratings must
+    #    match the signal on all three closed timeframes. BTC ratings are report-only.
     final_signals = _filter_signals_by_cooldown(list(final_candidates.values()), cooldowns)
-    ratings = fetch_technical_ratings(
-        [btc_symbol] + [item["symbol"] for item in final_signals],
-        bundles=bundles,
-    )
-    ratings_approved: list[dict[str, Any]] = []
+    rating_symbols = [btc_symbol] + [item["symbol"] for item in final_signals]
+    ratings = fetch_technical_ratings(rating_symbols, bundles=bundles)
+    aligned_signals: list[dict[str, Any]] = []
     for item in final_signals:
-        item["ratings"] = ratings.get(item["symbol"], {})
-        conflicts = _ratings_conflict(item["direction"], item["ratings"])
-        if conflicts:
-            LOG.info("Signal rejected by opposite Technical Ratings: %s %s conflicting=%s ratings=%s",
-                     item["symbol"], item["direction"], ",".join(conflicts),
-                     "/".join(str(item["ratings"].get(tf, "N/A")) for tf in ("5m", "15m", "30m")))
-            # Remove a rejected ready candidate from the final basket so it cannot
-            # be re-announced later without a fresh full signal path.
-            pending_final.pop(item["symbol"], None)
+        symbol = str(item["symbol"]).upper()
+        direction = str(item["direction"]).upper()
+        symbol_ratings = ratings.get(symbol, {})
+        symbol_conflicts = _ratings_conflict(direction, symbol_ratings)
+        if symbol_conflicts:
+            LOG.info(
+                "Signal rejected by symbol Technical Ratings alignment: %s %s; "
+                "symbol conflicts=%s symbol ratings=%s",
+                symbol, direction, symbol_conflicts,
+                "/".join(str(symbol_ratings.get(tf, "N/A")) for tf in ("5m", "15m", "30m")),
+            )
+            pending_final.pop(symbol, None)
             continue
-        ratings_approved.append(item)
-    final_signals = ratings_approved
+        aligned_signals.append(item)
+    final_signals = aligned_signals
+
     if not final_signals:
         LOG.info("No final signals after Technical Ratings direction filter; Telegram report suppressed. pending15=%d pending_rsi=%d pending_impulse5=%d errors=%d",
                  len(pending15), len(pending_rsi), len(pending_final), errors)
@@ -1710,13 +1880,21 @@ def run() -> int:
         scanner_state["last_initial_sqzmom5_candle"] = last_initial
         save_state(state)
         return 0
+    # Higher-timeframe BTC Technical Ratings are report-only; the existing
+    # 5m/15m/30m signal gate remains unchanged.
+    btc_report_ratings = fetch_btc_reporting_technical_ratings(
+        btc_symbol, btc_data, ratings.get(btc_symbol, {})
+    )
+
     # BTC reporting-only higher timeframe MACD and RSI warning.
     btc_macd_by_tf = {"5m":btc_data.get("macd_5m_direction", "N/A"),
                       "30m":btc_macd_direction or "N/A"}
     if btc_data.get("reason") == "ok":
         for tf, interval in (("1h",INTERVAL_1H_MS),("4h",4*60*60*1000),("1d",24*60*60*1000)):
             try:
-                c = btc_data["c1h"] if tf == "1h" else fetch_candles(btc_symbol, tf, interval)
+                c = btc_data.get("c1h") if tf == "1h" else btc_data.get(f"c{tf}")
+                if c is None:
+                    c = fetch_candles(btc_symbol, tf, interval)
                 btc_macd_by_tf[tf] = impulse_macd_direction(c) or "N/A"
             except Exception as exc:
                 LOG.warning("BTC %s MACD report value unavailable: %s", tf, exc)
@@ -1727,12 +1905,12 @@ def run() -> int:
 
     report_date, report_number = _next_report_number(scanner_state)
     message = build_report(report_number, btc_symbol, btc_data, ordered,
-                           btc_data.get("rsi_1h"), ratings.get(btc_symbol, {}))
+                           btc_data.get("rsi_1h"), btc_report_ratings)
 
     # BTC charts first when BTC data is available; then one chart per non-BTC signal.
     # BTC remains informational/priority-only and cannot prevent other symbols from being scanned.
     try:
-        with tempfile.TemporaryDirectory(prefix="scanner795_charts_") as chart_dir:
+        with tempfile.TemporaryDirectory(prefix="scanner797_charts_") as chart_dir:
             images: list[tuple[str,str]] = []
             # Both BTC status charts are mandatory. In particular, never send a
             # report that omits the always-required 50-candle BTC 30m + Impulse chart.
@@ -1751,7 +1929,7 @@ def run() -> int:
                 images.append((path, f"{item['symbol']} | 30m | 50 closed candles + Impulse MACD"))
             delivered = send_telegram_report_with_images(message, images)
     except Exception as exc:
-        LOG.exception("Scanner 7.95 report/chart pipeline failed: %s", exc)
+        LOG.exception("Scanner 7.97 report/chart pipeline failed: %s", exc)
         delivered = False
 
     if delivered:
@@ -1786,15 +1964,18 @@ def _self_test() -> None:
     assert _sqzmom_15m_confirms("DARK_GREEN", "SELL")
     assert _sqzmom_15m_confirms("LIGHT_RED", "SELL")
     assert not _sqzmom_15m_confirms("LIGHT_GREEN", "SELL")
-    # Position-based Impulse confirmation: no crossover in the 3-bar window is required.
-    assert impulse_direction_from_values([2.0, 2.2, 2.4], [1.0, 1.1, 1.2], 100.0) == "BUY"
-    assert impulse_direction_from_values([-2.0, -2.2, -2.4], [-1.0, -1.1, -1.2], 100.0) == "SELL"
+    # Impulse direction changes compare the last two valid bars; zero/equality bars are skipped.
+    assert impulse_direction_from_values([2.0, 2.2, -2.4], [1.0, 1.1, -1.2], 100.0) == "SELL"
+    assert impulse_direction_from_values([-2.0, -2.2, 2.4], [-1.0, -1.1, 1.2], 100.0) == "BUY"
+    assert impulse_direction_from_values([2.0, 2.2, 2.4], [1.0, 1.1, 1.2], 100.0) is None
+    assert impulse_direction_from_values([1.0, 0.0, 2.0, 3.0], [0.5, 0.1, 2.0, 4.0], 100.0) == "SELL"
+    assert impulse_direction_from_values([1.0, 0.0, 2.0], [0.5, 0.1, 1.0], 100.0) is None
     assert impulse_direction_from_values([1.0, 1.1, 1.2], [1.0, 1.1, 1.2], 100.0) is None
-    assert impulse_direction_from_values([1.0, 1.1, 0.0], [0.5, 0.6, 0.0], 100.0) is None
     assert impulse_direction_from_values([1.0, 1.1, 1.2], [0.0, 0.4, 0.0], 100.0) is None
-    assert impulse_direction_from_values([1.0, 1.0, 1.0], [0.5, 0.5, 0.5], 100.0) is None
-    assert impulse_direction_from_values([1.0000005, 1.0000005, 1.0000005],
-                                         [1.0, 1.0, 1.0], 100.0) is None
+    assert impulse_macd_transition_markers(
+        [1.0, 0.0, 2.0, -2.0, -3.0, 4.0],
+        [0.5, 0.1, 2.0, -1.0, -2.0, 3.0],
+    ) == [(3, "SELL"), (5, "BUY")]
     # LazyBear ZLEMA is EMA(src) + (EMA(src) - EMA(EMA(src))).
     zsource = [1.0, 2.0, 3.0, 4.0, 5.0]
     e1 = ema(zsource, 4)
@@ -1803,6 +1984,12 @@ def _self_test() -> None:
     synthetic = [Candle(i * 1_800_000, 100+i, 102+i, 99+i, 101+i) for i in range(120)]
     md_series, signal_series = impulse_macd_series(synthetic)
     assert len(md_series) == len(synthetic) and len(signal_series) == len(synthetic)
+    # LazyBear SMMA(34) warm-up is unavailable, not falsely painted as MD=0.
+    assert all(value is None for value in md_series[:IMPULSE_LENGTH-1])
+    assert md_series[IMPULSE_LENGTH-1] is not None
+    # SMA(MD, 9) becomes valid only after nine real MD values (bars 34..42).
+    assert all(value is None for value in signal_series[:IMPULSE_LENGTH+IMPULSE_SIGNAL_LENGTH-2])
+    assert signal_series[IMPULSE_LENGTH+IMPULSE_SIGNAL_LENGTH-2] is not None
     assert signal_series[-1] is not None and math.isfinite(float(signal_series[-1]))
     assert _rsi_is_fatigued(70.01, "BUY")
     assert not _rsi_is_fatigued(70.0, "BUY")
@@ -1812,6 +1999,11 @@ def _self_test() -> None:
     assert _ratings_conflict("BUY", {"5m":"BUY", "15m":"NEUTRAL", "30m":"BUY"}) == ["15m"]
     assert _ratings_conflict("SELL", {"5m":"SELL", "15m":"SELL", "30m":"BUY"}) == ["30m"]
     assert _ratings_conflict("BUY", {"5m":"BUY", "15m":"BUY", "30m":"N/A"}) == ["30m"]
+    assert _btc_ratings_consensus({"5m":"BUY","15m":"BUY","30m":"BUY"}) == "BUY"
+    assert _btc_ratings_consensus({"5m":"SELL","15m":"SELL","30m":"SELL"}) == "SELL"
+    assert _btc_ratings_consensus({"5m":"BUY","15m":"SELL","30m":"BUY"}) is None
+    assert _btc_ratings_consensus({"5m":"BUY","15m":"BUY","30m":"NEUTRAL"}) is None
+    assert _btc_ratings_consensus({"5m":"N/A","15m":"N/A","30m":"N/A"}) is None
     test_rating_candles = [Candle(i*300000,100+i*0.1,102+i*0.1,99+i*0.1,101+i*0.1,10) for i in range(320)]
     assert calculate_technical_rating(test_rating_candles) in ("BUY","SELL","NEUTRAL")
     assert _rating_status(0.5) == "BUY" and _rating_status(0.1) == "NEUTRAL"
@@ -1835,6 +2027,10 @@ def _self_test() -> None:
     assert st["pending_final_impulse5"]["ETH"]["expires_at"]-test_now == 60*60*1000
     assert impulse_direction_from_values([2.0,2.1,2.2],[1.0,1.1,1.2],100.0) == "BUY"
     assert impulse_direction_from_values([-2.0,-2.1,-2.2],[-1.0,-1.1,-1.2],100.0) == "SELL"
+    assert impulse_macd_neutral_positions([0.0,2.0,3.0,0.0],[1.0,2.0,3.0,0.0]) == {
+        "md_zero":[0,3], "md_equals_signal":[1,2]}
+    assert impulse_direction_from_values([2.0,0.0,-2.0],[1.0,0.0,-1.0],100.0) == "SELL"
+    assert impulse_macd_transition_markers([2.0,0.0,-2.0],[1.0,0.0,-1.0]) == [(2,"SELL")]
     # A same-direction live pending entry must retain its original expiry.
     assert _has_live_pending_direction(
         {"ETH":{"direction":"BUY","expires_at":test_now+PENDING_15M_MS}},
@@ -1850,10 +2046,11 @@ def _self_test() -> None:
     report = build_report(12,"PF_XBTUSD",{"macd_30m_direction":"BUY","rsi_1h":75,
         "macd_1d_direction":"BUY","macd_4h_direction":"BUY","macd_1h_direction":"BUY",
         "macd_5m_direction":"BUY", "sqz15_color":"DARK_RED"},[],75,
-        {"5m":"BUY","15m":"BUY","30m":"BUY"})
-    assert "Scanner 7.95" in report and "𝗡𝗢 𝗕𝗨𝗬" in report and "No final BUY/SELL signals" in report
-    assert "30m/15m/5m" not in report and "Impulse MACD (1d/4h/1h/30m/5m)" in report and "Technical Ratings (All) — 5m/15m/30m" in report
-    print("Scanner 7.95 self-tests: OK")
+        {"5m":"BUY","15m":"BUY","30m":"BUY","1h":"BUY","4h":"BUY","1d":"BUY"})
+    assert "Scanner 7.97" in report and "𝗡𝗢 𝗕𝗨𝗬" in report and "No final BUY/SELL signals" in report
+    assert "30m/15m/5m" not in report and "Impulse MACD (1d/4h/1h/30m/5m)" in report
+    assert "Technical Ratings (All) — 5m/15m/30m/1h/4h/1d: BUY/BUY/BUY/BUY/BUY/BUY" in report
+    print("Scanner 7.97 self-tests: OK")
 
 
 if __name__ == "__main__":
@@ -1863,5 +2060,5 @@ if __name__ == "__main__":
         try:
             sys.exit(run())
         except Exception:
-            LOG.exception("Scanner 7.95 failed")
+            LOG.exception("Scanner 7.97 failed")
             sys.exit(1)
