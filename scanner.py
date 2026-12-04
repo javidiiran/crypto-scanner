@@ -740,13 +740,23 @@ def send_telegram(message: str) -> bool:
     if current:
         chunks.append(current)
 
+    reply_markup = {
+        "inline_keyboard": [[
+            {"text": "▶ START SCAN", "callback_data": "scanner795_start"},
+            {"text": "■ STOP SCAN", "callback_data": "scanner795_stop"},
+        ]]
+    }
     try:
-        for chunk in chunks:
-            response = SESSION.post(url, json={
+        for index, chunk in enumerate(chunks):
+            payload = {
                 "chat_id": chat_id,
                 "text": chunk,
                 "disable_web_page_preview": True,
-            }, timeout=25)
+            }
+            # Put one control keyboard under the final text chunk of every report.
+            if index == len(chunks) - 1:
+                payload["reply_markup"] = reply_markup
+            response = SESSION.post(url, json=payload, timeout=25)
             response.raise_for_status()
             result = response.json()
             if not result.get("ok"):
