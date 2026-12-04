@@ -2025,7 +2025,7 @@ def _self_test() -> None:
     assert impulse_direction_from_values([2.0,2.1,2.2],[1.0,1.1,1.2],100.0) == "BUY"
     assert impulse_direction_from_values([-2.0,-2.1,-2.2],[-1.0,-1.1,-1.2],100.0) == "SELL"
     assert impulse_macd_neutral_positions([0.0,2.0,3.0,0.0],[1.0,2.0,3.0,0.0]) == {
-        "md_zero":[0,3], "md_equals_signal":[1,2]}
+        "md_zero":[0,3], "md_equals_signal":[1,2,3]}
     assert impulse_direction_from_values([2.0,0.0,-2.0],[1.0,0.0,-1.0],100.0) == "SELL"
     assert impulse_macd_transition_markers([2.0,0.0,-2.0],[1.0,0.0,-1.0]) == [(2,"SELL")]
     # A same-direction live pending entry must retain its original expiry.
