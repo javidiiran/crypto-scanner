@@ -39,6 +39,9 @@ jobs:
           pip install "matplotlib>=3.8.0"
           python -c "import matplotlib; print('Matplotlib version:', matplotlib.__version__)"
 
+      - name: Test Scanner 7.97 engine
+        run: python -u scanner.py --self-test
+
       - name: Test continuous runner
         run: python -u continuous_runner.py --self-test
 
