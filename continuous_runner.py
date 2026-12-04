@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Continuous execution wrapper for the unchanged Scanner 7.95 engine."""
+"""Continuous execution wrapper for the unchanged Scanner 7.97 engine."""
 from __future__ import annotations
 
 import json
@@ -26,7 +26,7 @@ logging.basicConfig(
     format="%(asctime)s %(levelname)s %(message)s",
     datefmt="%Y-%m-%d %H:%M:%S UTC",
 )
-LOG = logging.getLogger("scanner795-continuous-runner")
+LOG = logging.getLogger("scanner797-continuous-runner")
 
 
 class TelegramScanControl:
@@ -76,11 +76,11 @@ class TelegramScanControl:
         status = "ENABLED" if self.enabled else "STOPPED"
         self._api("sendMessage", {
             "chat_id": self.chat_id,
-            "text": f"Crypto Scanner 7.95 control panel — scan status: {status}",
+            "text": f"Crypto Scanner 7.97 control panel — scan status: {status}",
             "reply_markup": {
                 "inline_keyboard": [[
-                    {"text": "▶ START SCAN", "callback_data": "scanner795_start"},
-                    {"text": "■ STOP SCAN", "callback_data": "scanner795_stop"},
+                    {"text": "▶ START SCAN", "callback_data": "scanner797_start"},
+                    {"text": "■ STOP SCAN", "callback_data": "scanner797_stop"},
                 ]]
             },
         })
@@ -119,12 +119,12 @@ class TelegramScanControl:
             return
 
         action = callback.get("data")
-        if action == "scanner795_stop":
+        if action == "scanner797_stop":
             self.enabled = False
             self._save_state()
             LOG.warning("STOP SCAN received; current cycle will finish before pausing")
             answer = "Scan paused after the current cycle finishes."
-        elif action == "scanner795_start":
+        elif action == "scanner797_start":
             self.enabled = True
             self._save_state()
             LOG.info("START SCAN received; scanning is enabled")
@@ -146,7 +146,7 @@ class TelegramScanControl:
         while not self.stop_event.is_set() and time.monotonic() < deadline:
             if self.enabled:
                 return True
-            LOG.info("Scanner 7.95 is PAUSED; waiting for Telegram START SCAN")
+            LOG.info("Scanner 7.97 is PAUSED; waiting for Telegram START SCAN")
             self.stop_event.wait(min(5, max(0.1, deadline - time.monotonic())))
         return self.enabled and time.monotonic() < deadline
 
@@ -190,16 +190,16 @@ def run_session() -> int:
             cycle_started = time.monotonic()
             elapsed = cycle_started - started_at
             LOG.info(
-                "Starting Scanner 7.95 cycle %d (session elapsed %.1f min; target start interval %ds)",
+                "Starting Scanner 7.97 cycle %d (session elapsed %.1f min; target start interval %ds)",
                 cycle, elapsed / 60.0, SCAN_INTERVAL_SECONDS,
             )
             try:
                 child = subprocess.Popen([sys.executable, "-u", str(SCANNER_PATH)])
                 return_code = child.wait()
                 if return_code == 0:
-                    LOG.info("Scanner 7.95 cycle %d completed successfully", cycle)
+                    LOG.info("Scanner 7.97 cycle %d completed successfully", cycle)
                 else:
-                    LOG.error("Scanner 7.95 cycle %d exited with code %d; continuing", cycle, return_code)
+                    LOG.error("Scanner 7.97 cycle %d exited with code %d; continuing", cycle, return_code)
             except KeyboardInterrupt:
                 LOG.info("Stop requested by keyboard; ending continuous session")
                 if child is not None and child.poll() is None:
@@ -211,7 +211,7 @@ def run_session() -> int:
                         child.wait()
                 return 130
             except Exception:
-                LOG.exception("Scanner 7.95 cycle %d could not be completed; continuing", cycle)
+                LOG.exception("Scanner 7.97 cycle %d could not be completed; continuing", cycle)
             finally:
                 child = None
 
@@ -245,6 +245,6 @@ if __name__ == "__main__":
         assert SESSION_MINUTES == 350
         assert SCANNER_PATH.name == "scanner.py"
         assert CONTROL_PATH.name == "scan_control.json"
-        print("Scanner 7.95 Continuous Runner self-tests: OK")
+        print("Scanner 7.97 Continuous Runner self-tests: OK")
         raise SystemExit(0)
     raise SystemExit(run_session())
