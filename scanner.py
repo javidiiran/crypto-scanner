@@ -1647,6 +1647,90 @@ def _ordered_signals(items: list[dict[str, Any]], btc_direction: str | None) -> 
     return sort_signals(items, btc_direction or "N/A")
 
 
+def _weekly_change_pct(candles: list[Candle], current_price: Any) -> float | None:
+    """Current price versus the close seven daily candles before the latest close."""
+    if len(candles) < 8:
+        return None
+    recent = candles[-8:]
+    if any(recent[i].time - recent[i - 1].time != 24 * 60 * 60 * 1000
+           for i in range(1, len(recent))):
+        return None
+    try:
+        price = float(current_price)
+        reference = float(recent[0].close)
+        if not math.isfinite(price) or not math.isfinite(reference) or price <= 0 or reference <= 0:
+            return None
+        return (price / reference - 1.0) * 100.0
+    except (TypeError, ValueError, OverflowError, ZeroDivisionError):
+        return None
+
+
+def _fetch_weekly_change(symbol: str, ticker: dict) -> tuple[str, float | None]:
+    try:
+        daily = fetch_candles(symbol, "1d", 24 * 60 * 60 * 1000)
+        return symbol, _weekly_change_pct(daily, ticker.get("last") or ticker.get("markPrice"))
+    except Exception as exc:
+        LOG.warning("Weekly change unavailable for %s: %s", symbol, exc)
+        return symbol, None
+
+
+def build_weekly_mover_basket(instruments: list[dict], tickers: dict[str, dict],
+                              btc_symbol: str) -> list[str]:
+    """Choose up to five strongest positive and five strongest negative 7-day movers.
+
+    One representative tradable contract is used per underlying currency pair;
+    BTC is reserved for its existing informational/reporting role.
+    """
+    preferred: dict[str, tuple[tuple, str]] = {}
+    prefix_rank = {"PF": 0, "PI": 1, "FF": 2, "FI": 3}
+    for instrument in instruments:
+        symbol = str(instrument.get("symbol", "")).upper()
+        ticker = tickers.get(symbol)
+        if not symbol or not ticker or symbol == btc_symbol:
+            continue
+        pair = str(ticker.get("pair") or instrument.get("pair") or "").upper()
+        base = pair.split(":", 1)[0].split("/", 1)[0]
+        if not pair or base in ("XBT", "BTC"):
+            continue
+        tag_rank = 0 if str(ticker.get("tag", "")).lower() == "perpetual" else 1
+        prefix = symbol.split("_", 1)[0]
+        maturity = int(instrument.get("maturityTime") or ticker.get("maturityTime") or 0)
+        rank = (tag_rank, prefix_rank.get(prefix, 9), maturity if maturity > 0 else 0, symbol)
+        current = preferred.get(pair)
+        if current is None or rank < current[0]:
+            preferred[pair] = (rank, symbol)
+
+    candidates = sorted(value[1] for value in preferred.values())
+    if not candidates:
+        raise RuntimeError("No eligible non-BTC Kraken Futures contracts for weekly basket")
+
+    changes: dict[str, float] = {}
+    with ThreadPoolExecutor(max_workers=WORKERS) as pool:
+        futures = {
+            pool.submit(_fetch_weekly_change, symbol, tickers[symbol]): symbol
+            for symbol in candidates
+        }
+        for future in as_completed(futures):
+            symbol, change = future.result()
+            if change is not None:
+                changes[symbol] = change
+
+    if not changes:
+        raise RuntimeError("Could not calculate weekly changes for any Kraken Futures currency")
+
+    positive = sorted(((s, v) for s, v in changes.items() if v > 0),
+                      key=lambda item: item[1], reverse=True)[:5]
+    negative = sorted(((s, v) for s, v in changes.items() if v < 0),
+                      key=lambda item: item[1])[:5]
+    selected = [symbol for symbol, _ in positive] + [symbol for symbol, _ in negative]
+    if not selected:
+        raise RuntimeError("No positive or negative weekly movers available for Kraken Futures basket")
+    LOG.info("Weekly mover basket: gainers=%s losers=%s",
+             ",".join(f"{s}({v:+.2f}%%)" for s, v in positive) or "none",
+             ",".join(f"{s}({v:+.2f}%%)" for s, v in negative) or "none")
+    return selected
+
+
 def run() -> int:
     state = load_state()
     scanner_state = state[STATE_KEY]
@@ -1659,8 +1743,15 @@ def run() -> int:
 
     instruments = get_instruments()
     tickers = get_tickers()
-    symbols = sorted({str(row.get("symbol", "")).upper() for row in instruments if row.get("symbol")})
     btc_symbol = pick_btc_symbol(instruments)
+
+    # Rebuild the 7-day mover basket at the beginning of every cycle.
+    # Only BTC plus these ten (up to five per side when available) enter the
+    # unchanged Scanner 7.97 signal pipeline; never fall back to the full market.
+    weekly_movers = build_weekly_mover_basket(instruments, tickers, btc_symbol)
+    symbols = sorted({btc_symbol, *weekly_movers})
+    LOG.info("Cycle scan universe restricted to BTC + weekly movers: %s",
+             ",".join(symbols))
 
     bundles: dict[str, dict[str, Any]] = {}
     errors = 0
