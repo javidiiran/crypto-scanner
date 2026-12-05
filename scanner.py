@@ -1694,7 +1694,10 @@ def build_weekly_mover_basket(instruments: list[dict], tickers: dict[str, dict],
             continue
         tag_rank = 0 if str(ticker.get("tag", "")).lower() == "perpetual" else 1
         prefix = symbol.split("_", 1)[0]
-        maturity = int(instrument.get("maturityTime") or ticker.get("maturityTime") or 0)
+        try:
+            maturity = int(instrument.get("maturityTime") or ticker.get("maturityTime") or 0)
+        except (TypeError, ValueError, OverflowError):
+            maturity = 0
         rank = (tag_rank, prefix_rank.get(prefix, 9), maturity if maturity > 0 else 0, symbol)
         current = preferred.get(pair)
         if current is None or rank < current[0]:
