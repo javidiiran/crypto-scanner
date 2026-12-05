@@ -1508,7 +1508,12 @@ def fetch_technical_ratings(symbols: list[str], bundles: dict[str, dict[str, Any
         ratings: dict[str, str] = {}
         for timeframe, key in timeframe_keys.items():
             candles = bundle.get(key, [])
-            ratings[timeframe] = calculate_technical_rating(candles) if len(candles) >= 260 else "N/A"
+            try:
+                ratings[timeframe] = calculate_technical_rating(candles) if len(candles) >= 260 else "N/A"
+            except Exception as exc:
+                ratings[timeframe] = "N/A"
+                LOG.warning("Technical Ratings failed for %s %s; only this symbol/timeframe is skipped: %s",
+                            raw_symbol, timeframe, exc)
         result[raw_symbol] = ratings
         if any(value == "N/A" for value in ratings.values()):
             LOG.warning("Native Technical Ratings incomplete for %s: %s", raw_symbol,
@@ -2037,9 +2042,15 @@ def run() -> int:
                 if item["symbol"] == btc_symbol:
                     # The BTC status chart above also represents a BTC final signal.
                     continue
-                path = create_symbol_30m_chart(item["symbol"], chart_dir,
-                    f"{item['symbol'].replace('/','_')}_30m_impulse_macd.png")
-                images.append((path, f"{item['symbol']} | 30m | 50 closed candles + Impulse MACD"))
+                try:
+                    path = create_symbol_30m_chart(item["symbol"], chart_dir,
+                        f"{item['symbol'].replace('/','_')}_30m_impulse_macd.png")
+                    images.append((path, f"{item['symbol']} | 30m | 50 closed candles + Impulse MACD"))
+                except Exception as exc:
+                    # A failed chart for one signal must not suppress the report
+                    # or the charts for other valid signals in this cycle.
+                    LOG.warning("Signal chart skipped for %s; continuing report: %s",
+                                item["symbol"], exc)
             delivered = send_telegram_report_with_images(message, images)
     except Exception as exc:
         LOG.exception("Scanner 7.97 report/chart pipeline failed: %s", exc)
