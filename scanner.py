@@ -1749,6 +1749,7 @@ def run() -> int:
     # Only BTC plus these ten (up to five per side when available) enter the
     # unchanged Scanner 7.97 signal pipeline; never fall back to the full market.
     weekly_movers = build_weekly_mover_basket(instruments, tickers, btc_symbol)
+    signal_symbols = set(weekly_movers)
     symbols = sorted({btc_symbol, *weekly_movers})
     LOG.info("Cycle scan universe restricted to BTC + weekly movers: %s",
              ",".join(symbols))
@@ -1769,6 +1770,8 @@ def run() -> int:
 
     # 1) A 5m SQZMOM event is admitted only once per newly closed 5m candle.
     for symbol, data in bundles.items():
+        if symbol not in signal_symbols:
+            continue
         if data.get("reason") != "ok":
             continue
         direction, pattern, last_color = data["sqz5"]
@@ -1797,6 +1800,8 @@ def run() -> int:
         if now_ms >= int(entry.get("expires_at", 0)):
             pending15.pop(symbol, None)
             continue
+        if symbol not in signal_symbols:
+            continue
         if not data or data.get("reason") != "ok":
             continue
         direction = entry.get("direction")
@@ -1821,6 +1826,8 @@ def run() -> int:
         data = bundles.get(symbol)
         if now_ms >= int(entry.get("expires_at", 0)):
             pending_rsi.pop(symbol, None)
+            continue
+        if symbol not in signal_symbols:
             continue
         if not data or data.get("reason") != "ok":
             continue
@@ -1869,6 +1876,8 @@ def run() -> int:
         if now_ms >= expires_at:
             pending_final.pop(symbol, None)
             LOG.info("Final 5m+1m Impulse wait expired: %s %s", symbol, entry.get("direction"))
+            continue
+        if symbol not in signal_symbols:
             continue
 
         direction = entry.get("direction")
