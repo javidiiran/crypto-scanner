@@ -1726,7 +1726,7 @@ def build_weekly_mover_basket(instruments: list[dict], tickers: dict[str, dict],
     if not selected:
         raise RuntimeError("No positive or negative weekly movers available for Kraken Futures basket")
     LOG.info("Weekly mover basket: gainers=%s losers=%s",
-             ",".join(f"{s}({v:+.2f}%%)" for s, v in positive) or "none",
+             ",".join(f"{s}({v:+.2f}%)" for s, v in positive) or "none",
              ",".join(f"{s}({v:+.2f}%%)" for s, v in negative) or "none")
     return selected
 
