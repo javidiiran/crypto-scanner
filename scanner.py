@@ -1766,7 +1766,16 @@ def run() -> int:
     with ThreadPoolExecutor(max_workers=WORKERS) as pool:
         futures = {pool.submit(fetch_symbol_bundle, symbol): symbol for symbol in symbols}
         for future in as_completed(futures):
-            symbol, data = future.result()
+            requested_symbol = futures[future]
+            try:
+                symbol, data = future.result()
+            except Exception as exc:
+                # A worker-level failure must never abort processing of the
+                # remaining members of the BTC + weekly-mover scan universe.
+                symbol = requested_symbol
+                data = {"reason": "fetch_or_analysis_error", "error": str(exc)}
+                LOG.warning("Market %s skipped after isolated worker failure: %s",
+                            symbol, exc)
             bundles[symbol] = data
             if data.get("reason") == "fetch_or_analysis_error":
                 errors += 1
