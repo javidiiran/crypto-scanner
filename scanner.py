@@ -1725,9 +1725,13 @@ def build_weekly_mover_basket(instruments: list[dict], tickers: dict[str, dict],
                       key=lambda item: item[1], reverse=True)[:5]
     negative = sorted(((s, v) for s, v in changes.items() if v < 0),
                       key=lambda item: item[1])[:5]
+    if len(positive) != 5 or len(negative) != 5:
+        raise RuntimeError(
+            "Cannot form the required 5 positive + 5 negative weekly Kraken Futures basket "
+            f"(available: positive={len(positive)}, negative={len(negative)}); "
+            "full-market scanning is disabled"
+        )
     selected = [symbol for symbol, _ in positive] + [symbol for symbol, _ in negative]
-    if not selected:
-        raise RuntimeError("No positive or negative weekly movers available for Kraken Futures basket")
     LOG.info("Weekly mover basket: gainers=%s losers=%s",
              ",".join(f"{s}({v:+.2f}%)" for s, v in positive) or "none",
              ",".join(f"{s}({v:+.2f}%)" for s, v in negative) or "none")
